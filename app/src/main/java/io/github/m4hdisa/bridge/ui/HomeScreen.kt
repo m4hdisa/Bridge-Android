@@ -321,18 +321,21 @@ private fun ServerBox(model: AppModel, onOpen: () -> Unit) {
     val server = model.servers.firstOrNull { it.id == model.selected }
     val auto = model.autoSelected
     val warp = model.warpSelected
-    val shown = server ?: if (!warp && !auto) model.servers.firstOrNull() else null
+    val fox = model.foxSelected
+    val shown = server ?: if (!warp && !fox && !auto) model.servers.firstOrNull() else null
     BridgeCard(padding = PaddingValues(0.dp), onClick = onOpen) {
         Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Lead {
                 when {
                     warp -> WarpMark(warpShownCode(model), Bridge.card)
+                    fox -> FoxMark()
                     auto -> Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand)
                     shown != null -> ServerFlag(shown)
                     else -> Icon(Icons.Globe, null, Modifier.size(20.dp), tint = Bridge.mutedForeground)
                 }
             }
             when {
+                fox -> TitleAndLine(stringResource(R.string.fox_name), foxLine(model), Modifier.weight(1f))
                 warp -> TitleAndLine(
                     stringResource(R.string.warp_name),
                     warpLocationName(model.warpLocation).let { if (Warp.usesPsiphon(model.warpLocation)) "$it · ${stringResource(R.string.warp_through_psiphon)}" else it },

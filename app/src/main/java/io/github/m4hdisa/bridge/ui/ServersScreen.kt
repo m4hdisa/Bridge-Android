@@ -51,6 +51,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -124,8 +126,9 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var qr by remember { mutableStateOf<Server?>(null) }
     var showUnusable by remember(tab) { mutableStateOf(false) }
-    // Free WARP's box opens in place to show its locations, like a section of configs.
-    var warpOpen by rememberSaveable { mutableStateOf(false) }
+    // Free WARP's and Firefox VPN's boxes open in place, like a section of configs: "warp", "fox" or none.
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var signingIn by remember { mutableStateOf(false) }
     val tabs = buildList {
         add(TAB_ALL)
         addAll(subscriptions.filter { s -> servers.any { it.subscription == s.id } || s.id in model.updating }.map { it.id })
@@ -179,19 +182,38 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
                 return@LazyColumn
             }
             item(key = "smart") {
-                SmartTiles(model, usable.size, warpOpen, {
-                    // The first tap puts Free WARP in use and opens it; later taps open and close it.
-                    if (!model.warpSelected) {
-                        model.select(Warp.ID)
-                        warpOpen = true
-                    } else {
-                        warpOpen = !warpOpen
-                    }
-                }) { pick(it) }
+                SmartTiles(
+                    model,
+                    usable.size,
+                    open,
+                    onWarp = {
+                        // The first tap puts Free WARP in use and opens it; later taps open and close it.
+                        if (!model.warpSelected) {
+                            model.select(Warp.ID)
+                            open = "warp"
+                        } else {
+                            open = if (open == "warp") null else "warp"
+                        }
+                    },
+                    onFox = {
+                        // Signed in, the first tap puts Firefox VPN in use too; before that it only opens.
+                        if (!model.foxSelected && model.foxAccounts?.any { it.ready } == true) {
+                            model.selectFox()
+                            open = "fox"
+                        } else {
+                            open = if (open == "fox") null else "fox"
+                        }
+                    },
+                ) { pick(it) }
             }
             if (model.warpAvailable) {
                 item(key = "warp") {
-                    AnimatedVisibility(warpOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { WarpLocations(model) }
+                    AnimatedVisibility(open == "warp", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { WarpLocations(model) }
+                }
+            }
+            if (model.foxAvailable) {
+                item(key = "fox") {
+                    AnimatedVisibility(open == "fox", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { FoxBox(model) { signingIn = true } }
                 }
             }
             if (servers.isEmpty() && subscriptions.isEmpty()) {
@@ -250,6 +272,12 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     }
 
     qr?.let { server -> QrDialog(server.link, server.name) { qr = null } }
+    if (signingIn) {
+        // Opened all the way, so the buttons show above the keyboard at once.
+        ModalBottomSheet(onDismissRequest = { signingIn = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Bridge.popover) {
+            FoxSignInSheet(model) { signingIn = false }
+        }
+    }
     when (val open = sheet) {
         is Sheet.Config -> ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = Bridge.popover) {
             ConfigSheet(model, open.server, sourceName(open.server), onQr = {
@@ -274,45 +302,72 @@ private fun fastestFirst(servers: List<Server>): List<Server> = servers.sortedBy
     }
 }
 
+/**
+ * Free WARP and Firefox VPN side by side, each opening its box below; Auto under them. With only
+ * one of the two, Auto sits beside it. No arrow: "Firefox VPN" has to fit a 320dp phone.
+ */
 @Composable
-private fun SmartTiles(model: AppModel, usable: Int, warpOpen: Boolean, onWarp: () -> Unit, onPick: (String) -> Unit) {
-    val warp = model.warpAvailable
+private fun SmartTiles(model: AppModel, usable: Int, open: String?, onWarp: () -> Unit, onFox: () -> Unit, onPick: (String) -> Unit) {
     val auto = usable > 1
-    if (!warp && !auto) return
-    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (warp) {
+    val tiles = buildList<@Composable (Modifier) -> Unit> {
+        if (model.warpAvailable) add { m ->
             val on = model.warpSelected
-            val turn by animateFloatAsState(if (warpOpen) 180f else 0f, label = "warp chevron")
-            SmartTile(
-                on,
-                { WarpMark(warpShownCode(model), if (on) TileOn.compositeOver(Bridge.card) else Bridge.card) },
-                stringResource(R.string.warp_name),
-                warpLocationName(model.warpLocation),
-                onWarp,
-                {
-                    Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
-                        Icon(Icons.ChevronDown, null, Modifier.size(20.dp).rotate(turn), tint = if (warpOpen) Bridge.brand else Bridge.mutedForeground)
-                    }
-                },
-                // It also holds the arrow, so it gets the extra room: "Free WARP" must fit on a 320dp phone.
-                Modifier.weight(if (auto) 1.5f else 1f),
-            )
+            SmartTile(on, { WarpMark(warpShownCode(model), if (on) TileOn.compositeOver(Bridge.card) else Bridge.card) }, stringResource(R.string.warp_name), warpLocationName(model.warpLocation), onWarp, open == "warp", m)
         }
-        if (auto) {
-            SmartTile(
-                model.autoSelected,
-                { Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand) },
-                stringResource(R.string.auto_name),
-                stringResource(R.string.auto_tile, usable),
-                { onPick(AUTO) },
-                null,
-                Modifier.weight(1f),
-            )
+        if (model.foxAvailable) add { m ->
+            SmartTile(model.foxSelected, { FoxMark() }, stringResource(R.string.fox_name), foxLine(model), onFox, open == "fox", m)
+        }
+    }
+    val autoTile: (@Composable (Modifier) -> Unit)? = if (!auto) null else { m ->
+        SmartTile(model.autoSelected, { Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand) }, stringResource(R.string.auto_name), stringResource(R.string.auto_tile, usable), { onPick(AUTO) }, false, m)
+    }
+    if (tiles.isEmpty() && autoTile == null) return
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            tiles.forEach { it(Modifier.weight(1f)) }
+            if (tiles.size < 2) autoTile?.invoke(Modifier.weight(1f))
+        }
+        if (tiles.size == 2) autoTile?.invoke(Modifier.fillMaxWidth())
+    }
+}
+
+/** A tile; an open one points down at its box. */
+@Composable
+private fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, open: Boolean, modifier: Modifier) {
+    val notch = Bridge.brand.copy(alpha = 0.55f)
+    Row(
+        modifier
+            .heightIn(min = 64.dp)
+            // Drawn before the clip, so the point shows below the tile, over the gap to the box.
+            .drawBehind {
+                if (open) {
+                    val w = 8.dp.toPx()
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(size.width / 2 - w, size.height)
+                        lineTo(size.width / 2 + w, size.height)
+                        lineTo(size.width / 2, size.height + w)
+                        close()
+                    }
+                    drawPath(path, notch)
+                }
+            }
+            .clip(CardShape)
+            .background(if (on) TileOn else Bridge.card)
+            .border(1.dp, if (on || open) Bridge.brand.copy(alpha = 0.55f) else Bridge.border, CardShape)
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) { lead() }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(line, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-private val TileOn = Bridge.primary.copy(alpha = 0.16f)
+internal val TileOn = Bridge.primary.copy(alpha = 0.16f)
 
 @Composable
 private fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)?, modifier: Modifier) {
@@ -342,7 +397,9 @@ private fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, 
  */
 @Composable
 private fun WarpLocations(model: AppModel) {
-    val chosen = model.warpLocation
+    // Only the server in use shows its location as picked: WARP and Firefox VPN never look picked together.
+    val chosen = model.warpLocation.takeIf { model.warpSelected }
+    val ping = model.health.delay.takeIf { model.throughWarp && it > 0 }
     Column(
         Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
             .clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape)
@@ -350,8 +407,8 @@ private fun WarpLocations(model: AppModel) {
     ) {
         Text(stringResource(R.string.warp_location), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 2.dp, bottom = 8.dp))
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LocationOption(chosen == Warp.FASTEST, FASTEST_MARK, stringResource(R.string.warp_fastest), stringResource(R.string.warp_fastest_note), Modifier.weight(1f)) { model.changeWarpLocation(Warp.FASTEST) }
-            LocationOption(chosen == Warp.ANY, null, stringResource(R.string.warp_any), stringResource(R.string.warp_through_psiphon), Modifier.weight(1f)) { model.changeWarpLocation(Warp.ANY) }
+            LocationOption(chosen == Warp.FASTEST, FASTEST_MARK, stringResource(R.string.warp_fastest), stringResource(R.string.warp_fastest_note), Modifier.weight(1f), ping) { model.changeWarpLocation(Warp.FASTEST) }
+            LocationOption(chosen == Warp.ANY, null, stringResource(R.string.warp_any), stringResource(R.string.warp_through_psiphon), Modifier.weight(1f), ping) { model.changeWarpLocation(Warp.ANY) }
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Bridge.border)
         // Two to a row, or one where "United Kingdom" wouldn't fit beside another (phones under about 380dp).
@@ -362,7 +419,7 @@ private fun WarpLocations(model: AppModel) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (code in row) {
                             val warpOnly = code == Warp.IRAN
-                            CountryChip(chosen == code, code, if (warpOnly) stringResource(R.string.warp_only) else "Psiphon", warpOnly, Modifier.weight(1f)) { model.changeWarpLocation(code) }
+                            CountryChip(chosen == code, code, if (warpOnly) stringResource(R.string.warp_only) else "Psiphon", warpOnly, Modifier.weight(1f), ping) { model.changeWarpLocation(code) }
                         }
                         if (row.size < perRow) Spacer(Modifier.weight(1f))
                     }
@@ -373,7 +430,7 @@ private fun WarpLocations(model: AppModel) {
             Icon(Icons.Info, null, Modifier.padding(top = 1.dp).size(18.dp), tint = Bridge.brand)
             Spacer(Modifier.width(10.dp))
             Column {
-                if (Warp.usesPsiphon(chosen)) {
+                if (Warp.usesPsiphon(model.warpLocation)) {
                     Text(stringResource(R.string.warp_psiphon_hint), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     Text(stringResource(R.string.warp_fallback_hint), style = MaterialTheme.typography.bodySmall, color = Bridge.foreground)
@@ -386,7 +443,7 @@ private fun WarpLocations(model: AppModel) {
 }
 
 @Composable
-private fun LocationOption(on: Boolean, code: String?, title: String, note: String, modifier: Modifier, onClick: () -> Unit) {
+private fun LocationOption(on: Boolean, code: String?, title: String, note: String, modifier: Modifier, ping: Int?, onClick: () -> Unit) {
     Box(
         modifier
             .fillMaxHeight()
@@ -403,12 +460,20 @@ private fun LocationOption(on: Boolean, code: String?, title: String, note: Stri
             Text(title, style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground)
             Text(note, style = MaterialTheme.typography.bodySmall)
         }
-        if (on) Icon(Icons.Check, null, Modifier.align(Alignment.TopEnd).size(20.dp), tint = Bridge.brand)
+        if (on) {
+            Row(Modifier.align(Alignment.TopEnd), verticalAlignment = Alignment.CenterVertically) {
+                if (ping != null) {
+                    PingText(ping)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Icon(Icons.Check, null, Modifier.size(20.dp), tint = Bridge.brand)
+            }
+        }
     }
 }
 
 @Composable
-private fun CountryChip(on: Boolean, code: String, note: String, warpOnly: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun CountryChip(on: Boolean, code: String, note: String, warpOnly: Boolean, modifier: Modifier, ping: Int?, onClick: () -> Unit) {
     Row(
         modifier
             .heightIn(min = 52.dp)
@@ -424,6 +489,13 @@ private fun CountryChip(on: Boolean, code: String, note: String, warpOnly: Boole
         Column(Modifier.weight(1f)) {
             Text(countryName(code), style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(note, style = MaterialTheme.typography.labelSmall, color = if (warpOnly) Bridge.brand else Bridge.mutedForeground, maxLines = 1)
+        }
+        if (on) {
+            if (ping != null) {
+                PingText(ping)
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(Icons.Check, null, Modifier.size(16.dp), tint = Bridge.brand)
         }
     }
 }

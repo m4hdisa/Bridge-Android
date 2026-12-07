@@ -87,6 +87,25 @@ class AppModel(context: Context) {
     var warpLocation by mutableStateOf(store.warpLocation)
         private set
 
+    /** Firefox VPN can run here: this build has Arman VPN's core. */
+    val foxAvailable = FoxCore.isAvailable(app)
+
+    /** Firefox VPN's country, or empty for the one Mozilla recommends. */
+    var foxLocation by mutableStateOf(store.foxLocation)
+        private set
+
+    /** The Mozilla accounts signed in, or null until the core has answered. */
+    var foxAccounts by mutableStateOf<List<Fox.Account>?>(null)
+        private set
+    var foxLocations by mutableStateOf<List<Fox.Location>>(emptyList())
+        private set
+
+    /** Why the core couldn't be asked, in the user's words. */
+    var foxError by mutableStateOf<String?>(null)
+        private set
+    var foxPinging by mutableStateOf(false)
+        private set
+
     /** Free WARP can run on this phone (Android 10 and up, and a build that has Aether). */
     val warpAvailable = WarpRunner.isAvailable(app)
 
@@ -321,7 +340,7 @@ class AppModel(context: Context) {
 
     private fun connect(askPermission: (Intent) -> Unit) {
         pendingPermission = askPermission
-        if (store.servers.isEmpty() && !Warp.isWarp(store.selected)) {
+        if (store.servers.isEmpty() && !Warp.isWarp(store.selected) && !Fox.isFox(store.selected)) {
             localError = R.string.no_servers
             return
         }
@@ -386,7 +405,7 @@ class AppModel(context: Context) {
                     exitFor = now
                     // Remembered for the config's flag; Free WARP isn't in the list.
                     val id = now?.let { session.idOf(it) }
-                    if (country != null && id != null && id != AUTO && id != Warp.ID) store.update(id) { it.copy(exit = country) }
+                    if (country != null && id != null && id != AUTO && id != Warp.ID && id != Fox.ID) store.update(id) { it.copy(exit = country) }
                 }
                 ui {
                     if (round == healthRound) {
@@ -508,9 +527,13 @@ class AppModel(context: Context) {
         return list.firstOrNull { it.id == id }
     }
 
-    val autoSelected get() = servers.size > 1 && selected != Warp.ID && servers.none { it.id == selected }
+    val autoSelected get() = servers.size > 1 && selected != Warp.ID && selected != Fox.ID && servers.none { it.id == selected }
 
     val warpSelected get() = Warp.isWarp(selected)
+    val foxSelected get() = Fox.isFox(selected)
+
+    /** Whether the running connection goes through Firefox VPN (see throughWarp). */
+    val throughFox get() = running && (currentTag?.let { it == BoxConfig.FOX_TAG } ?: (foxSelected && VpnState.session?.tags?.containsKey(Fox.ID) == true))
 
     /**
      * Whether the running connection goes through Free WARP: what sing-box uses now (its current
@@ -732,6 +755,77 @@ class AppModel(context: Context) {
             if (warpAvailable) work.execute { WarpRunner(app, File(app.filesDir, BridgeVpnService.WARP_LOG_FILE)).prepareAccount() }
         }
         if (changed && status != VpnState.Status.Stopped) reconnect()
+    }
+
+    // ---------- Firefox VPN ----------
+
+    fun foxCore() = FoxCore.get(app)
+
+    private var foxPretend = false
+
+    private fun foxProblem(e: Throwable): String = (e as? FoxException)?.let { app.getString(it.res) } ?: e.message ?: e.toString()
+
+    /** Asks the core for the accounts and locations; starts it the first time. */
+    fun loadFox() {
+        if (!foxAvailable || foxPretend) return
+        work.execute {
+            runCatching { foxCore().accounts() to foxCore().locations() }
+                .onSuccess { (accounts, locations) ->
+                    ui {
+                        foxAccounts = accounts
+                        if (locations.isNotEmpty()) foxLocations = locations
+                        foxError = null
+                    }
+                }
+                .onFailure { e -> ui { foxError = foxProblem(e) } }
+        }
+    }
+
+    /** Puts Firefox VPN in use, connecting again if a connection is up. */
+    fun selectFox() {
+        if (foxSelected) return
+        store.selected = Fox.ID
+        selected = Fox.ID
+        if (status != VpnState.Status.Stopped) reconnect()
+    }
+
+    /** Picks Firefox VPN's location; it also puts Firefox VPN in use, and a connection up connects again. */
+    fun changeFoxLocation(code: String) {
+        val changed = code != foxLocation || !foxSelected
+        store.foxLocation = code
+        foxLocation = code
+        if (!foxSelected) {
+            store.selected = Fox.ID
+            selected = Fox.ID
+        }
+        if (changed && status != VpnState.Status.Stopped) reconnect()
+    }
+
+    fun removeFoxAccount(id: String) {
+        work.execute {
+            runCatching { foxCore().removeAccount(id) }.onFailure { e -> ui { foxError = foxProblem(e) } }
+            loadFox()
+        }
+    }
+
+    /** Measures every location through Firefox VPN: only while connected through it, up to two minutes. */
+    fun pingFox() {
+        if (foxPinging || !throughFox) return
+        foxPinging = true
+        work.execute {
+            runCatching { foxCore().pingLocations() }
+                .onSuccess { ui { foxLocations = it } }
+                .onFailure { e -> ui { foxError = foxProblem(e) } }
+            ui { foxPinging = false }
+        }
+    }
+
+    /** For PageShots only: Firefox VPN with accounts and locations, without its core. */
+    internal fun pretendFox(accounts: List<Fox.Account>, locations: List<Fox.Location>) {
+        foxPretend = true
+        foxAccounts = accounts
+        foxLocations = locations
+        foxError = null
     }
 
     fun changeBypassIran(on: Boolean) {

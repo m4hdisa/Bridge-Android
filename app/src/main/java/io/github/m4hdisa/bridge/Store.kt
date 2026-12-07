@@ -166,7 +166,7 @@ class Store(context: Context) {
     fun removeSubscription(id: String) {
         servers = servers.filter { it.subscription != id }
         subscriptions = subscriptions.filter { it.id != id }
-        if (!Warp.isWarp(selected) && servers.none { it.id == selected }) selected = AUTO
+        if (!Warp.isWarp(selected) && !Fox.isFox(selected) && servers.none { it.id == selected }) selected = AUTO
     }
 
     @Synchronized

@@ -159,6 +159,9 @@ fun warpShownCode(model: io.github.m4hdisa.bridge.AppModel): String? =
 /** RoundFlag's stand-in code for Fastest: a lightning bolt instead of a flag. */
 const val FASTEST_MARK = "fastest"
 
+/** RoundFlag's stand-in code for the location Mozilla recommends: sparkles instead of a flag. */
+const val RECOMMENDED_MARK = "recommended"
+
 /** What RoundFlag shows for a Free WARP location: the bolt for Fastest, a globe for any country, else the country. */
 fun warpMarkCode(location: String): String? = when (location) {
     io.github.m4hdisa.bridge.Warp.FASTEST -> FASTEST_MARK
@@ -172,8 +175,8 @@ fun RoundFlag(code: String?, size: androidx.compose.ui.unit.Dp, modifier: Modifi
     val context = LocalContext.current
     val circle = modifier.size(size).clip(CircleShape)
     when {
-        code == FASTEST_MARK -> Box(circle.background(Color(0xFF0F2A7A)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Zap, null, Modifier.size(size * 0.65f), tint = Color(0xFF9FC0FF))
+        code == FASTEST_MARK || code == RECOMMENDED_MARK -> Box(circle.background(Color(0xFF0F2A7A)), contentAlignment = Alignment.Center) {
+            Icon(if (code == FASTEST_MARK) Icons.Zap else Icons.Sparkles, null, Modifier.size(size * 0.62f), tint = Color(0xFF9FC0FF))
         }
         code == IRAN -> IranStripes(circle.border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape))
         else -> {

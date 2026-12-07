@@ -49,6 +49,7 @@ class PageShots {
         // Free WARP shows as it does on a phone that has Aether.
         val libs = File("build/shot-libs").absoluteFile.apply { mkdirs() }
         File(libs, "libaether.so").writeText("")
+        File(libs, "libfox.so").writeText("")
         context.applicationInfo.nativeLibraryDir = libs.path
         store.replaceSubscription(
             sub,
@@ -122,6 +123,39 @@ class PageShots {
                 compose.waitForIdle()
                 compose.onRoot().captureRoboImage(File(out, "$prefix-$name.png").path)
             }
+            VpnState.set(VpnState.Status.Stopped)
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity { it.show(Screen.Servers) }
+            shadowOf(Looper.getMainLooper()).idle()
+            // Firefox VPN with two Mozilla accounts, its box opened in place.
+            val reset = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + 18 * 86_400_000L).toString()
+            val accounts = listOf(
+                Fox.Account("1", "sara.k@example.com", "ready", true, false, 50_000_000_000, 34_100_000_000, reset),
+                Fox.Account("2", "navid.r@example.com", "ready", false, false, 50_000_000_000, 6_200_000_000, reset),
+            )
+            val places = listOf("DE" to "Frankfurt", "NL" to "Amsterdam", "GB" to "London", "FR" to "Paris", "US" to "New York", "JP" to "Tokyo")
+                .mapIndexed { i, (code, city) -> Fox.Location(code, code, city, listOf(96, 118, 141, 132, 238, -1)[i]) }
+            scenario.onActivity {
+                App.model(it).pretendFox(accounts, places)
+                App.model(it).changeFoxLocation("DE")
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText(context.getString(R.string.fox_name)).onFirst().performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage(File(out, "$prefix-servers-fox.png").path)
+            compose.onAllNodesWithText(context.getString(R.string.fox_add_account)).onFirst().performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.waitForIdle()
+            compose.onAllNodes(isRoot()).onLast().captureRoboImage(File(out, "$prefix-fox-sign-in.png").path)
+            // Connected through Firefox VPN, in Germany.
+            VpnState.set(VpnState.Status.Running)
+            scenario.onActivity { it.show(Screen.Home) }
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity { App.model(it).pretend(Health(Health.State.Ok, 96, "198.51.100.40", "DE", "Frankfurt am Main", 50.1 to 8.7), "IR", Traffic(808_000, 22_500, 412_000_000, 18_300_000), BoxConfig.FOX_TAG) }
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage(File(out, "$prefix-home-fox-connected.png").path)
             VpnState.set(VpnState.Status.Stopped)
             shadowOf(Looper.getMainLooper()).idle()
             scenario.onActivity { it.show(Screen.Servers) }
