@@ -114,6 +114,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("fakeIp2", false)
         set(value) = prefs.edit().putBoolean("fakeIp2", value).apply()
 
+    /** Firefox VPN's country code, or empty for the one Mozilla recommends. */
+    var foxLocation: String
+        get() = prefs.getString("foxLocation", "") ?: ""
+        set(value) = prefs.edit().putString("foxLocation", value).apply()
+
     /** Free WARP's location (Warp.FASTEST, Warp.IRAN, Warp.ANY or a country Psiphon leaves from). */
     var warpLocation: String
         get() = Warp.location(prefs.getString("warpLocation", null))

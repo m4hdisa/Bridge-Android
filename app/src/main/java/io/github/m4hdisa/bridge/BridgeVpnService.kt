@@ -119,6 +119,13 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 if (stopping) return@synchronized
                 input = input.copy(warpPort = port)
             }
+            if (Fox.isFox(store.selected)) {
+                VpnState.progress(R.string.progress_fox)
+                foxUsed = true
+                val port = FoxCore.get(this).connect(store.foxLocation) { stopping }
+                if (stopping) return@synchronized
+                input = input.copy(foxPort = port)
+            }
             VpnState.progress(R.string.progress_starting)
             val forXray = input.servers.filter { it.second.usesXray }
             if (store.detailedLog) input = input.copy(logLevel = "debug")
@@ -153,6 +160,9 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             // The account a public starter one stood in for, made through the tunnel now that it works.
             warp?.let { w -> Thread { runCatching { w.replaceStarterAccount(proxy) } }.apply { isDaemon = true }.start() }
             if (warp != null) watchWarp(clash)
+        } catch (e: FoxException) {
+            Log.e(TAG, "Firefox VPN failed", e)
+            if (!stopping) cleanUp(getString(e.res))
         } catch (e: WarpException) {
             Log.e(TAG, "WARP failed", e)
             if (!stopping) cleanUp(getString(e.res))
@@ -267,7 +277,16 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         warp = null
         runCatching { monitor?.stop() }
         monitor = null
+        // Firefox VPN's core keeps running for the Servers page; only its proxy goes off.
+        if (foxUsed) {
+            foxUsed = false
+            runCatching { FoxCore.get(this).disconnect() }
+        }
     }
+
+    /** Whether this connection turned Firefox VPN's proxy on. */
+    @Volatile
+    private var foxUsed = false
 
     override fun onRevoke() = stopVpn()
 

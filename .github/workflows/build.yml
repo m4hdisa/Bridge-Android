@@ -94,6 +94,8 @@ jobs:
         run: bash .github/get-xray.sh
       - name: Get Aether (Free WARP) and Psiphon, checked against known hashes
         run: bash .github/get-aether.sh
+      - name: Get Arman VPN core (Firefox VPN), checked against known hashes
+        run: bash .github/get-fox.sh
       - name: Set up Java
         uses: actions/setup-java@v5
         with:

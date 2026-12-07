@@ -26,6 +26,8 @@ data class BoxInput(
     val directIps: List<String> = emptyList(),
     /** Free WARP's local SOCKS port (Aether, or Psiphon inside it), when it is the server in use. */
     val warpPort: Int? = null,
+    /** Firefox VPN's local SOCKS port (Arman VPN's core), when it is the server in use. */
+    val foxPort: Int? = null,
     /** Instant made-up answers for names (see build); off: real answers over DNS-over-HTTPS. */
     val fakeIp: Boolean = true,
     /** sing-box's cache file, which keeps the made-up answers across reconnects. */
@@ -56,6 +58,7 @@ data class BuiltConfig(val json: String, val tags: Map<String, String>)
 object BoxConfig {
     const val TEST_URL = "https://www.gstatic.com/generate_204"
     const val WARP_TAG = "warp"
+    const val FOX_TAG = "firefox"
     const val FAKE_RANGE = "198.18.0.0/15"
 
     /** Where Iran's DNS points blocked sites. */
@@ -77,14 +80,18 @@ object BoxConfig {
             tags[id] = tag
             outbounds.put(outbound.put("tag", tag))
         }
-        // Free WARP is never in Auto: it is only in the config when it was chosen.
+        // Free WARP and Firefox VPN are never in Auto: each is only in the config when it was chosen.
         val autoCandidates = tags.values.toList()
         input.warpPort?.let { port ->
             tags[Warp.ID] = WARP_TAG
             outbounds.put(JSONObject().put("type", "socks").put("tag", WARP_TAG).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
         }
+        input.foxPort?.let { port ->
+            tags[Fox.ID] = FOX_TAG
+            outbounds.put(JSONObject().put("type", "socks").put("tag", FOX_TAG).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
+        }
         require(tags.isNotEmpty()) { "no servers" }
-        val autoTags = input.auto.mapNotNull { id -> tags[id]?.takeIf { it != WARP_TAG } }.ifEmpty { autoCandidates }
+        val autoTags = input.auto.mapNotNull { id -> tags[id]?.takeIf { it != WARP_TAG && it != FOX_TAG } }.ifEmpty { autoCandidates }
         val useAuto = autoCandidates.size > 1
         val choices = JSONArray()
         if (useAuto) {
@@ -101,7 +108,7 @@ object BoxConfig {
             choices.put(AUTO)
         }
         tags.values.forEach { choices.put(it) }
-        val default = tags[input.selected] ?: if (useAuto) AUTO else autoCandidates.firstOrNull() ?: WARP_TAG
+        val default = tags[input.selected] ?: if (useAuto) AUTO else autoCandidates.firstOrNull() ?: tags.values.first()
         outbounds.put(JSONObject().put("type", "selector").put("tag", "proxy").put("outbounds", choices).put("default", default).put("interrupt_exist_connections", true))
         outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
 

@@ -143,7 +143,7 @@
     <string name="language_system">زبان گوشی</string>
     <string name="about">درباره</string>
     <string name="version">نسخه‌ی %1$s</string>
-    <string name="credits">با sing-box (GPL-3.0-or-later)، Xray (MPL-2.0) و برای WARP رایگان، Aether (AGPL-3.0) و Psiphon (GPL-3.0) کار می‌کند. کد QR: ZXing (Apache-2.0). فونت‌ها: Geist و وزیرمتن (SIL OFL 1.1). آیکون‌ها: Lucide (ISC) و Phosphor (MIT). Bridge با این پروژه‌ها ارتباطی ندارد.</string>
+    <string name="credits">با sing-box (GPL-3.0-or-later)، Xray (MPL-2.0) برای WARP رایگان، Aether (AGPL-3.0) و Psiphon (GPL-3.0)، و برای Firefox VPN، هسته‌ی Arman VPN (GPL-3.0، github.com/armanlife/arman-vpn-client) کار می‌کند، همه بدون تغییر. Firefox VPN ساخته، متعلق یا تأییدشده‌ی موزیلا نیست. کد QR: ZXing (Apache-2.0). فونت‌ها: Geist و وزیرمتن (SIL OFL 1.1). آیکون‌ها: Lucide (ISC) و Phosphor (MIT). Bridge با این پروژه‌ها ارتباطی ندارد.</string>
     <string name="privacy_title">حریم خصوصی</string>
     <string name="privacy_hint">سرورها و تنظیمات شما روی همین گوشی می‌مانند. Bridge هیچ اطلاعاتی درباره‌ی شما جایی نمی‌فرستد.</string>
     <string name="no_servers">اول یک سرور اضافه کنید</string>
@@ -162,6 +162,11 @@
     <string name="warp_only">فقط WARP</string>
     <string name="warp_fallback_hint">اگر Psiphon در آن لحظه روی شبکه‌ی شما وصل نشود، Bridge به جایش با «سریع‌ترین» وصل می‌شود.</string>
     <string name="warp_fell_back">Psiphon وصل نشد، با «سریع‌ترین» وصل شد</string>
+    <string name="progress_fox">اتصال به Firefox VPN</string>
+    <string name="fox_missing">این نسخه هسته‌ی Firefox VPN را ندارد. Bridge را به‌روز کنید.</string>
+    <string name="fox_could_not_start">هسته‌ی Firefox VPN اجرا نشد. جزئیات در لاگ‌ها هست.</string>
+    <string name="fox_sign_in_first">اول وارد Firefox VPN شوید: صفحه‌ی سرورها، باکس Firefox VPN.</string>
+    <string name="fox_could_not_connect">Firefox VPN وصل نشد. لوکیشن دیگری را امتحان کنید؛ جزئیات در لاگ‌ها هست.</string>
     <string name="warp_auto_hint">همه‌ی روش‌های سریع را هم‌زمان امتحان می‌کند و سریع‌ترینی که کار کند را نگه می‌دارد. خروجی معمولاً به نام ایران ثبت شده: فیلتر دور زده می‌شود، ولی سایت‌هایی که کاربران ایرانی را مسدود می‌کنند ممکن است باز نشوند.</string>
     <string name="warp_psiphon_hint">WARP از ایران معمولاً خروجی ایران می‌گیرد. Psiphon که داخل WARP اجرا می‌شود از کشور دیگری بیرون می‌رود، پس سایت‌هایی که کاربر ایرانی را قبول نمی‌کنند باز می‌شوند. کندتر است، اتصال تا یک دقیقه و نیم بیشتر طول می‌کشد و تماس‌ها و بازی‌هایی که از UDP استفاده می‌کنند ممکن است کار نکنند. ترافیک از شبکه‌ی Psiphon رد می‌شود.</string>
     <string name="warp_unavailable">WARP رایگان به اندروید ۱۰ یا جدیدتر نیاز دارد.</string>

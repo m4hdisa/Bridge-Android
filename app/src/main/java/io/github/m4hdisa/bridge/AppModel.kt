@@ -747,7 +747,8 @@ class AppModel(context: Context) {
         val box = readTail(File(app.filesDir, BridgeVpnService.LOG_FILE))
         val xray = readTail(File(app.filesDir, BridgeVpnService.XRAY_LOG_FILE), 32 * 1024)
         val warp = readTail(File(app.filesDir, BridgeVpnService.WARP_LOG_FILE), 32 * 1024)
-        return listOf(warp, box, xray).filter { it.isNotBlank() }.joinToString("\n")
+        val fox = readTail(File(app.filesDir, FoxCore.LOG_FILE), 32 * 1024)
+        return listOf(warp, fox, box, xray).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     private fun readTail(file: File, max: Long = 64 * 1024): String {

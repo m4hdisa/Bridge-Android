@@ -146,7 +146,7 @@
     <string name="language_en" translatable="false">English</string>
     <string name="about">About</string>
     <string name="version">Version %1$s</string>
-    <string name="credits">Runs on sing-box (GPL-3.0-or-later), Xray (MPL-2.0), and for Free WARP, Aether (AGPL-3.0) and Psiphon (GPL-3.0). QR codes: ZXing (Apache-2.0). Fonts: Geist and Vazirmatn (SIL OFL 1.1). Icons: Lucide (ISC) and Phosphor (MIT). Bridge is not associated with these projects.</string>
+    <string name="credits">Runs on sing-box (GPL-3.0-or-later), Xray (MPL-2.0), for Free WARP, Aether (AGPL-3.0) and Psiphon (GPL-3.0), and for Firefox VPN, Arman VPN\'s core (GPL-3.0, github.com/armanlife/arman-vpn-client), all unmodified. Firefox VPN is not made, owned or endorsed by Mozilla. QR codes: ZXing (Apache-2.0). Fonts: Geist and Vazirmatn (SIL OFL 1.1). Icons: Lucide (ISC) and Phosphor (MIT). Bridge is not associated with these projects.</string>
     <string name="privacy_title">Privacy</string>
     <string name="privacy_hint">Your servers and settings stay on this phone. Bridge sends nothing about you anywhere.</string>
     <string name="no_servers">Add a server first</string>
@@ -165,6 +165,11 @@
     <string name="warp_only">WARP only</string>
     <string name="warp_fallback_hint">If Psiphon doesn\'t connect on your network at the time, Bridge connects with Fastest instead.</string>
     <string name="warp_fell_back">Psiphon didn\'t connect, so this is Fastest</string>
+    <string name="progress_fox">Connecting to Firefox VPN</string>
+    <string name="fox_missing">This build has no Firefox VPN core. Update Bridge.</string>
+    <string name="fox_could_not_start">The Firefox VPN core could not start. The details are in Logs.</string>
+    <string name="fox_sign_in_first">Sign in to Firefox VPN first: Servers page, the Firefox VPN box.</string>
+    <string name="fox_could_not_connect">Firefox VPN could not connect. Try another location, or the details are in Logs.</string>
     <string name="warp_auto_hint">Tries every fast way at once and keeps the fastest that works. The exit is usually registered in Iran: filtering is bypassed, but sites that block Iranian users may refuse.</string>
     <string name="warp_psiphon_hint">WARP from Iran usually exits in Iran. Psiphon, carried inside WARP, leaves from another country, so sites that refuse Iranian users open. It is slower, connecting takes up to a minute and a half longer, and calls and games that use UDP may not work. The traffic passes through the Psiphon network.</string>
     <string name="warp_unavailable">Free WARP needs Android 10 or newer.</string>
