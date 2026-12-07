@@ -61,6 +61,8 @@ class WarpRunner(private val context: Context, private val log: File) {
         ensureAccount(progress)
         val psiphon = Warp.usesPsiphon(location) && psiphonBin.exists()
         val region = Warp.psiphonRegion(location)
+        // The server name in MASQUE's ClientHello: one Iran's firewall hasn't learned (see Warp.MASQUE_SNIS).
+        val sni = names().current
         val methods = Warp.Method.entries
         // The way and gateway that worked last time go first, alone and without a scan: that
         // takes seconds. Only if they don't work any more is every way tried.
@@ -68,15 +70,15 @@ class WarpRunner(private val context: Context, private val log: File) {
         val won = last?.let { (method, gateway) ->
             note("Free WARP: trying ${method.label} on $gateway, which worked last time")
             try {
-                race(listOf(method), psiphon, region, progress, gateway, QUICK_MS)
+                race(listOf(method), psiphon, region, progress, sni, gateway, QUICK_MS)
             } catch (e: WarpException) {
                 note("Free WARP: it doesn't work now; looking for another way")
                 File(dir, LAST_WAY_FILE).delete()
                 null
             }
-        } ?: race(methods, psiphon, region, progress)
+        } ?: race(methods, psiphon, region, progress, sni)
         won.gateway?.let { gateway -> runCatching { File(dir, LAST_WAY_FILE).writeText("${won.method.name} $gateway") } }
-        val port = keep(won, onDied)
+        val port = keep(won, onDied, sni)
         if (won.psiphonPort == null) return port
         progress(R.string.progress_psiphon)
         note("Free WARP: connecting Psiphon through WARP${region?.let { ", asking for an exit in $it" } ?: ""}")
@@ -98,7 +100,7 @@ class WarpRunner(private val context: Context, private val log: File) {
     }
 
     /** Keeps the winning tunnel, watches it, and returns the port sing-box should use (Psiphon's when it rides along). */
-    private fun keep(won: Won, onDied: () -> Unit): Int {
+    private fun keep(won: Won, onDied: () -> Unit, sni: String): Int {
         winner = won.process
         Thread {
             runCatching { won.process.waitFor() }
@@ -107,8 +109,31 @@ class WarpRunner(private val context: Context, private val log: File) {
                 onDied()
             }
         }.apply { isDaemon = true }.start()
-        note("Free WARP connected with ${won.method.label}${exit?.let { ", exit $it" } ?: ""} (local SOCKS ${won.port})")
+        note("Free WARP connected with ${won.method.label}${exit?.let { ", exit $it" } ?: ""}, server name $sni (local SOCKS ${won.port})")
         return won.psiphonPort ?: won.port
+    }
+
+    /** Free WARP's server names (see Warp.Names), from its folder. */
+    fun names(): Warp.Names = runCatching { Warp.Names.fromJson(File(dir, NAMES_FILE).readText()) }.getOrDefault(Warp.Names())
+
+    private fun saveNames(names: Warp.Names) {
+        runCatching { File(dir, NAMES_FILE).writeText(names.toJson()) }
+    }
+
+    /**
+     * The tunnel keeps losing its traffic right after connecting, which is how Iran's firewall
+     * treats a server name it has learned: the next connect uses the next name, even over one the
+     * user picked, since a connection that works matters more. The VPN service's check connects
+     * again by itself (see WarpRecovery).
+     */
+    private fun switchName(sni: String): Unit = synchronized(NAMES_LOCK) {
+        val names = names()
+        // Another tunnel already moved on.
+        if (names.current != sni) return
+        val next = names.next(sni)
+        if (next == sni) return
+        saveNames(names.copy(sni = next, chosen = false))
+        note("Free WARP: the network keeps dropping the tunnel's traffic, as Iran's firewall does with a server name it has learned; the next connect names $next instead of $sni")
     }
 
     /** Stops every Aether this runner started (each stops its own Psiphon). */
@@ -212,6 +237,7 @@ class WarpRunner(private val context: Context, private val log: File) {
         psiphon: Boolean,
         region: String?,
         progress: (Int) -> Unit,
+        sni: String,
         peer: String? = null,
         timeoutMs: Long = ATTEMPT_MS,
     ): Won {
@@ -221,12 +247,23 @@ class WarpRunner(private val context: Context, private val log: File) {
         for (method in methods) {
             val port = freePort()
             val psiphonPort = if (psiphon) freePort() else null
-            val args = Warp.args(method, port, config, psiphonPort?.let { Warp.Psiphon(psiphonBin.path, it, region) }, peer)
+            val args = Warp.args(method, port, config, psiphonPort?.let { Warp.Psiphon(psiphonBin.path, it, region) }, peer, sni)
             var won = false
             var gateway: String? = null
+            val stalls = ArrayDeque<Long>()
             val process = launch(args, "warp ${method.name.lowercase()}") { process, text ->
                 if (won) {
                     if (exit == null) exit = Warp.exitCountry(text)
+                    // The tunnel keeps losing its traffic: what Iran's firewall does to a name it has learned.
+                    if (Warp.STALLED.containsMatchIn(text)) {
+                        val now = System.currentTimeMillis()
+                        while (stalls.isNotEmpty() && now - stalls.first() >= Warp.STALL_WINDOW_MS) stalls.removeFirst()
+                        stalls.addLast(now)
+                        if (stalls.size >= Warp.STALLS_TO_SWITCH) {
+                            stalls.clear()
+                            switchName(sni)
+                        }
+                    }
                     return@launch
                 }
                 Warp.exitCountry(text)?.let { exit = it }
@@ -350,6 +387,8 @@ class WarpRunner(private val context: Context, private val log: File) {
     companion object {
         private const val TAG = "Bridge"
         private const val LAST_WAY_FILE = "bridge-warp-last"
+        private const val NAMES_FILE = "bridge-warp-names.json"
+        private val NAMES_LOCK = Any()
         private const val QUICK_MS = 20_000L
         private val ACCOUNT_LOCK = Any()
         private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"

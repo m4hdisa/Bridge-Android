@@ -68,8 +68,10 @@ object Warp {
     class Psiphon(val bin: String, val port: Int, val region: String?)
 
     /** One attempt's command line. Every question Aether could ask has a flag here, so it never waits for input. */
-    fun args(method: Method, port: Int, configFile: String, psiphon: Psiphon? = null, peer: String? = null): List<String> = buildList {
+    fun args(method: Method, port: Int, configFile: String, psiphon: Psiphon? = null, peer: String? = null, sni: String = MASQUE_SNIS[0]): List<String> = buildList {
         addAll(method.args)
+        // The server name in MASQUE's ClientHello (see MASQUE_SNIS).
+        addAll(listOf("--masque-sni", sni))
         // A gateway that worked last time: no scan.
         if (peer != null) addAll(listOf("--peer", peer))
         // Stop at the first gateway that passes real traffic.
@@ -117,6 +119,55 @@ object Warp {
     }
 
     val NO_IPV6 = Regex("host has no IPv6 route")
+
+    /**
+     * Server names MASQUE can put in its ClientHello, in the order Bridge tries them, in place of
+     * Aether's www.cloudflare.com. Since December 2026 Iran's firewall lets an HTTP/2 MASQUE tunnel
+     * that names www.cloudflare.com connect, then drops its traffic within seconds. It behaves like
+     * a short allow-list: on TCI (2026-12-07) only these three carried traffic. When the firewall
+     * learns the one in use, Bridge moves on to the next. The same list as Windows.
+     */
+    val MASQUE_SNIS = listOf("chatgpt.com", "openai.com", "stackoverflow.com")
+
+    /** Aether's log when a tunnel that was carrying traffic loses it; Aether then reconnects with the same name, forever. */
+    val STALLED = Regex("edge accepts control but drops traffic|keepalive ping failed")
+
+    /** This many stalls within STALL_WINDOW_MS make Bridge move to the next server name. */
+    const val STALLS_TO_SWITCH = 2
+    const val STALL_WINDOW_MS = 120_000L
+
+    private val HOST_NAME = Regex("^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", RegexOption.IGNORE_CASE)
+
+    /** A plain host name such as chatgpt.com: what may go in the ClientHello. */
+    fun isHostName(name: String): Boolean = HOST_NAME.matches(name)
+
+    /**
+     * Which server name MASQUE uses, kept in Free WARP's folder: the one Bridge moved to or the
+     * user picked (`chosen`), and names a network test found clean, tried first.
+     */
+    data class Names(val sni: String? = null, val chosen: Boolean = false, val working: List<String> = emptyList()) {
+        /** The name to use now: the one picked or moved to, else the first clean one, else Bridge's first. */
+        val current: String get() = sni?.takeIf { isHostName(it) } ?: working.firstOrNull { isHostName(it) } ?: MASQUE_SNIS[0]
+
+        /** The names to move through, in order: the clean ones a test found, then Bridge's own. */
+        val order: List<String> get() = (working.filter { isHostName(it) } + MASQUE_SNIS).distinct()
+
+        fun next(from: String): String = order.let { it[(it.indexOf(from) + 1) % it.size] }
+
+        fun toJson(): String = org.json.JSONObject().apply {
+            sni?.let { put("sni", it) }
+            if (chosen) put("chosen", true)
+            put("working", org.json.JSONArray(working))
+        }.toString()
+
+        companion object {
+            fun fromJson(text: String): Names {
+                val o = org.json.JSONObject(text)
+                val working = o.optJSONArray("working")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+                return Names(o.optString("sni").ifEmpty { null }, o.optBoolean("chosen"), working.filter { isHostName(it) })
+            }
+        }
+    }
 
     private val IDENTITY_FIELDS = setOf(
         "device_id", "access_token", "cert_pem", "key_pem", "cert_issued_at", "ipv4", "ipv6", "wg_private_key",
