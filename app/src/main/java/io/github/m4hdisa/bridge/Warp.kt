@@ -147,11 +147,10 @@ object Warp {
      * Server names MASQUE can put in its ClientHello, in the order Bridge tries them, in place of
      * Aether's www.cloudflare.com. Since December 2026 Iran's firewall lets an HTTP/2 MASQUE tunnel
      * that names www.cloudflare.com connect, then drops its traffic within seconds. When it learns
-     * the one in use, Bridge moves on to the next. First the five that Windows' finder found clean on
-     * a home line in Iran on 2026-12-14, when chatgpt.com and openai.com no longer were; those
-     * two had carried traffic on TCI a week before.
+     * the one in use, Bridge moves on to the next. The finder gives these a real tunnel in every run,
+     * and they are always at the top of the shared list too. The same order as Windows.
      */
-    val MASQUE_SNIS = listOf("www.chess.com", "nodejs.org", "www.riotgames.com", "www.hubspot.com", "stackoverflow.com", "chatgpt.com", "openai.com")
+    val MASQUE_SNIS = listOf("www.chess.com", "chatgpt.com", "stackoverflow.com", "www.riotgames.com", "nodejs.org", "www.hubspot.com", "openai.com")
 
     /**
      * Iranian sites that Cloudflare serves at the WARP addresses (checked 2026-12-14: 16 of about
@@ -182,6 +181,66 @@ object Warp {
 
     /** A WARP address the finder's TLS check goes to. */
     const val FINDER_ADDRESS = "162.159.198.1"
+
+    /** WARP's own gateway over IPv6: Hamrah-e Aval blocks the IPv4 ones and lets this through (2026-12-15). */
+    const val FINDER_ADDRESS6 = "2606:4700:103::1"
+
+    /** How long HTTP/3 gets to carry traffic, tried once beside the names. */
+    const val FINDER_H3_MS = 40_000L
+
+    /** A way that failed this many names, and carried none, is dropped once the other one carries some. */
+    private const val WAY_GIVE_UP = 6
+
+    /** How many names each way carried and failed so far in a run of the finder. */
+    class Tally {
+        private val ok = mutableMapOf<Method, Int>()
+        private val bad = mutableMapOf<Method, Int>()
+
+        @Synchronized
+        fun add(way: Method, carried: Boolean, names: Int = 1): Tally {
+            val counts = if (carried) ok else bad
+            counts[way] = (counts[way] ?: 0) + names
+            return this
+        }
+
+        /**
+         * The ways to try the next name, the one that does best on this network first. The firewall
+         * treats IPv4 and IPv6 apart. As on Windows (orderSniWays).
+         */
+        @Synchronized
+        fun order(ways: List<Method>): List<Method> {
+            fun carries(way: Method) = (ok[way] ?: 0) > 0
+            fun failed(way: Method) = bad[way] ?: 0
+            val works = ways.any { carries(it) }
+            return ways.filter { !works || carries(it) || failed(it) < WAY_GIVE_UP }
+                .sortedWith(compareByDescending<Method> { carries(it) }.thenBy { failed(it) })
+        }
+    }
+
+    /** This many requests lost on the way don't count against a name: common on mobile internet. */
+    const val PROBES_LOST = 1
+
+    /**
+     * What the requests through a name's tunnel say: whether it lasted. The firewall's cut is for
+     * good, so the last one has to be answered. As on Windows (sniVerdict).
+     */
+    fun lasted(answers: List<Boolean>): Boolean = answers.lastOrNull() == true && answers.count { !it } <= PROBES_LOST
+
+    /**
+     * Whether `address`, the phone's own, reaches the IPv6 internet (2000::/3). Link-local and
+     * private addresses don't, nor do Teredo's and 6to4's. As on Windows (internetIpv6).
+     */
+    fun isInternetIpv6(address: java.net.InetAddress?): Boolean {
+        val b = (address as? java.net.Inet6Address)?.address ?: return false
+        fun word(i: Int) = (b[i].toInt() and 0xff shl 8) or (b[i + 1].toInt() and 0xff)
+        return word(0) shr 13 == 1 && word(0) != 0x2002 && !(word(0) == 0x2001 && word(2) == 0)
+    }
+
+    /**
+     * The ways a connect tries first with a name a test found clean over IPv6, on a network that has
+     * it: over IPv4 the firewall may know that name, let its tunnel win the race and then cut it.
+     */
+    val IPV6_NAME_METHODS = listOf(Method.H3, Method.H2_IPV6)
 
     /** The quick TLS check: how long a name gets, and how many at once (a handshake that works takes well under a second). */
     const val SCREEN_MS = 4_000
@@ -235,7 +294,8 @@ object Warp {
     /**
      * Which server name MASQUE uses, kept in Free WARP's folder: the one Bridge moved to or the
      * user picked (`chosen`), names a network test found clean, tried first, when the firewall
-     * last cut a name (`cut`), and how long a clean one took to connect (`took`, in ms).
+     * last cut a name (`cut`), how long a clean one took to connect (`took`, in ms), and the clean ones whose
+     * tunnel went over IPv6 (`ipv6`).
      */
     data class Names(
         val sni: String? = null,
@@ -243,6 +303,7 @@ object Warp {
         val working: List<String> = emptyList(),
         val cut: Map<String, Long> = emptyMap(),
         val took: Map<String, Long> = emptyMap(),
+        val ipv6: Set<String> = emptySet(),
     ) {
         /** The name to use now: the one picked or moved to, else the first clean one, else Bridge's first. */
         val current: String get() = sni?.takeIf { isHostName(it) } ?: working.firstOrNull { isHostName(it) } ?: MASQUE_SNIS[0]
@@ -289,16 +350,24 @@ object Warp {
          * After the SNI finder: `working` (best first) are the names a real tunnel carried, out of
          * `tested`. They go first, then the clean names known before that this run didn't test. The
          * name in use stays if it still works, or wasn't tested and wasn't cut lately; otherwise the best that works takes
-         * over. As on Windows (save() in diagnoseWarp).
+         * over. `blameless` are tested names that failed with the whole network, so they get no mark.
+         * As on Windows (save() in diagnoseWarp).
          */
-        fun found(working: List<String>, tested: List<String>, now: Long = System.currentTimeMillis(), took: Map<String, Long> = emptyMap()): Names {
-            val marks = marks(tested.filter { it !in working }, working, now)
-            if (working.isEmpty()) return copy(working = this.working.filter { it !in tested }, cut = marks)
+        fun found(
+            working: List<String>,
+            tested: List<String>,
+            now: Long = System.currentTimeMillis(),
+            took: Map<String, Long> = emptyMap(),
+            ipv6: Set<String> = emptySet(),
+            blameless: Set<String> = emptySet(),
+        ): Names {
+            val marks = marks(tested.filter { it !in working && it !in blameless }, working, now)
+            if (working.isEmpty()) return this.working.filter { it !in tested }.let { left -> copy(working = left, cut = marks, ipv6 = this.ipv6.filter { it in left }.toSet()) }
             val cur = current
             val keep = cur in working || (cur !in tested && !recentlyCut(cur, now))
             val known = this.working.filter { it !in tested && it !in working }
             val all = working + known
-            return Names(if (keep) cur else working.first(), keep && chosen, all, marks, (this.took + took).filterKeys { it in all })
+            return Names(if (keep) cur else working.first(), keep && chosen, all, marks, (this.took + took).filterKeys { it in all }, ipv6.filter { it in working }.toSet() + this.ipv6.filter { it in known })
         }
 
         fun toJson(): String = org.json.JSONObject().apply {
@@ -308,6 +377,7 @@ object Warp {
             put("working", org.json.JSONArray(working))
             if (cut.isNotEmpty()) put("cut", org.json.JSONObject(cut))
             if (took.isNotEmpty()) put("took", org.json.JSONObject(took))
+            if (ipv6.isNotEmpty()) put("ipv6", org.json.JSONArray(ipv6))
         }.toString()
 
         companion object {
@@ -319,11 +389,12 @@ object Warp {
              */
             fun fromJson(text: String): Names {
                 val o = org.json.JSONObject(text)
-                val working = o.optJSONArray("working")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+                fun list(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+                val working = list("working")
                 fun numbers(key: String) = o.optJSONObject(key)?.let { c -> c.keys().asSequence().filter { isHostName(it) }.associateWith { c.optLong(it) } }.orEmpty()
                 val chosen = o.optBoolean("chosen")
                 val sound = o.optInt("v", 1) >= VERSION
-                return Names(o.optString("sni").ifEmpty { null }.takeIf { sound || chosen }, chosen, working.filter { isHostName(it) }, if (sound) numbers("cut") else emptyMap(), numbers("took"))
+                return Names(o.optString("sni").ifEmpty { null }.takeIf { sound || chosen }, chosen, working.filter { isHostName(it) }, if (sound) numbers("cut") else emptyMap(), numbers("took"), list("ipv6").filter { isHostName(it) }.toSet())
             }
         }
     }

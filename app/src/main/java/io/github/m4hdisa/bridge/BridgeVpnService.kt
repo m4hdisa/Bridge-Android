@@ -359,7 +359,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
         warpNote("Free WARP: ${if (left.isEmpty()) "every server name was cut" else "only ${left.joinToString()} is left"}, so Bridge looks for new names in the background; the VPN stays connected")
         Thread {
-            val found = runCatching { finder.findNames() }.getOrDefault(false)
+            val found = runCatching { finder.findNames().names > 0 }.getOrDefault(false)
             synchronized(this) { if (nameFinder === finder) nameFinder = null }
             val clash = VpnState.session?.clash
             val name = warp?.sni

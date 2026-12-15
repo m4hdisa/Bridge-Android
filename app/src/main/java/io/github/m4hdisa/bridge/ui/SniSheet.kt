@@ -245,6 +245,7 @@ private fun ScanPart(model: AppModel) {
     model.scanEnd?.let { (end, works) ->
         val line = when {
             end == AppModel.ScanEnd.Failed -> stringResource(R.string.sni_failed)
+            end == AppModel.ScanEnd.OnlyHttp3 -> stringResource(R.string.sni_only_http3)
             end == AppModel.ScanEnd.Stopped -> stringResource(R.string.sni_stopped, works)
             works == 0 -> stringResource(R.string.sni_done_none)
             else -> stringResource(R.string.sni_done, works)

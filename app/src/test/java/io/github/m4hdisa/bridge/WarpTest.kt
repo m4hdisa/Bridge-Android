@@ -107,7 +107,7 @@ class WarpTest {
         // Bridge's own order, then round again.
         val names = Warp.Names()
         assertEquals("www.chess.com", names.current)
-        assertEquals("nodejs.org", names.next("www.chess.com"))
+        assertEquals("chatgpt.com", names.next("www.chess.com"))
         assertEquals("www.chess.com", names.next("openai.com"))
         // Clean names a network test found go first; a bad one is never used.
         val found = Warp.Names(working = listOf("medium.com"))

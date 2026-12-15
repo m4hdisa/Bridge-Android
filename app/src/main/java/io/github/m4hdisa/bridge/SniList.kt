@@ -52,14 +52,23 @@ object SniList {
         runCatching { parse(File(dir, FILE).readText()) }.getOrDefault(emptyList()).ifEmpty { runCatching { parse(bundled()) }.getOrDefault(emptyList()) }
 
     /**
-     * What the finder goes through: names that worked before, then the list, which is kept short so
-     * a run is quick (Bridge's built-in names stand in if there is none). Those the firewall cut lately are left out, unless hardly any would remain, so each
-     * run goes further down the list.
+     * What the finder goes through: the names that always get a tunnel and the ones that worked
+     * before, then the list (Bridge's built-in names stand in if there is none). Of the rest, those
+     * the firewall cut lately are left out, unless hardly any would remain, so each run goes further
+     * down the list. As on Windows (sniFinderNames).
      */
     fun pool(names: Warp.Names, list: List<String>, now: Long = System.currentTimeMillis()): List<String> {
-        val all = (names.order + list.ifEmpty { Warp.SNI_FINDER_POOL }).distinct()
-        return all.filter { !names.recentlyCut(it, now) }.takeIf { it.size >= MIN } ?: all
+        val always = always(names)
+        val all = (always.filter { it !in Warp.MASQUE_SNIS } + names.order + list.ifEmpty { Warp.SNI_FINDER_POOL }).distinct()
+        val fresh = all.filter { it !in always && !names.recentlyCut(it, now) }.toSet()
+        return if (fresh.size < MIN) all else all.filter { it in always || it in fresh }
     }
+
+    /**
+     * The names that get a real tunnel in every run, whatever the quick TLS check or an earlier run
+     * said: the one the user picked and Bridge's own. The check asks one WARP address; Aether knows many more.
+     */
+    fun always(names: Warp.Names): Set<String> = (listOfNotNull(names.sni?.takeIf { names.chosen && Warp.isHostName(it) }) + Warp.MASQUE_SNIS).toSet()
 
     private const val MIN = 10
 }

@@ -358,7 +358,7 @@
     <string name="sni_own">A name of your own</string>
     <string name="sni_test">Test</string>
     <string name="sni_own_bad">Write a name like torob.com</string>
-    <string name="sni_own_testing">Testing in a real tunnel, about half a minute…</string>
+    <string name="sni_own_testing">Testing in a real tunnel, half a minute or longer…</string>
     <string name="sni_own_works">It works, and is picked now</string>
     <string name="sni_own_not_served">This name didn\'t answer at WARP\'s address: either Cloudflare doesn\'t serve it or the filtering blocks it.</string>
     <string name="sni_own_cut">No tunnel lasted with this name on your network.</string>
@@ -373,5 +373,6 @@
     <string name="sni_done">Scan finished. New clean names: %1$d</string>
     <string name="sni_done_none">Scan finished without a new clean name. Try again later or on another network.</string>
     <string name="sni_stopped">Scan stopped. New clean names kept: %1$d</string>
+    <string name="sni_only_http3">No name got through over HTTP/2, but HTTP/3 works on this network, and Free WARP connects with it.</string>
     <string name="sni_failed">The scan couldn\'t run. The details are in Logs.</string>
 </resources>

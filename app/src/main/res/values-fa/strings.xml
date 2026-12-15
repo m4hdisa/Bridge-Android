@@ -355,7 +355,7 @@
     <string name="sni_own">نام دلخواه</string>
     <string name="sni_test">تست</string>
     <string name="sni_own_bad">یک نام مثل torob.com بنویسید</string>
-    <string name="sni_own_testing">تست با یک تونل واقعی، حدود نیم دقیقه…</string>
+    <string name="sni_own_testing">تست با یک تونل واقعی، نیم دقیقه یا بیشتر…</string>
     <string name="sni_own_works">سالم است و انتخاب شد</string>
     <string name="sni_own_not_served">این نام از آدرس WARP جواب نداد: یا روی Cloudflare نیست یا فیلترینگ آن را بسته است.</string>
     <string name="sni_own_cut">تونل با این نام روی اینترنت شما وصل نماند.</string>
@@ -370,5 +370,6 @@
     <string name="sni_done">اسکن تمام شد، %1$d نام سالم تازه ذخیره شد</string>
     <string name="sni_done_none">اسکن تمام شد و نام سالم تازه‌ای پیدا نشد. کمی بعد یا روی اینترنت دیگری دوباره امتحان کنید.</string>
     <string name="sni_stopped">اسکن متوقف شد، %1$d نام سالم تازه ذخیره شد</string>
+    <string name="sni_only_http3">هیچ نامی روی HTTP/2 رد نشد، ولی HTTP/3 روی این اینترنت کار می‌کند و WARP رایگان با همان وصل می‌شود.</string>
     <string name="sni_failed">اسکن انجام نشد. جزئیات در لاگ‌ها هست.</string>
 </resources>

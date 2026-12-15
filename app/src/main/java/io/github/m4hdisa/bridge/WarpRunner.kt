@@ -59,6 +59,16 @@ class WarpRunner(private val context: Context, private val log: File) {
 
     val available get() = isAvailable(context)
 
+    /** Where the finder's quick check asks, whether there is IPv6, and what Aether is started with. Only FinderTest changes it, to stand in for a network that blocks some ways. */
+    internal class Network(
+        val address: String = Warp.FINDER_ADDRESS,
+        val address6: String = Warp.FINDER_ADDRESS6,
+        val ipv6: () -> Boolean = ::hasInternetIpv6,
+        val args: (List<String>) -> List<String> = { it },
+    )
+
+    internal var network = Network()
+
     private class Won(val method: Warp.Method, val port: Int, val process: Process, val psiphonPort: Int?, val gateway: String?)
 
     private class Lost(val method: Warp.Method, val reason: String)
@@ -75,13 +85,16 @@ class WarpRunner(private val context: Context, private val log: File) {
         val psiphon = Warp.usesPsiphon(location) && psiphonBin.exists()
         val region = Warp.psiphonRegion(location)
         // The server name in MASQUE's ClientHello: one Iran's firewall hasn't learned (see Warp.MASQUE_SNIS).
-        val sni = names().current
+        val names = names()
+        val sni = names.current
         this.sni = sni
+        // A name found clean over IPv6 may be one the firewall knows over IPv4: there its tunnel would win the race, then be cut.
+        val overIpv6 = sni in names.ipv6 && hasIpv6()
         Warp.fullSpeedRegion(location)?.let { fast -> fullSpeed(fast, progress, sni)?.let { won -> return keep(won, onDied, sni, fullSpeed = true) } }
         val methods = Warp.Method.entries
         // The way and gateway that worked last time go first, alone and without a scan: that
         // takes seconds. Only if they don't work any more is every way tried.
-        val last = lastWay()
+        val last = lastWay()?.takeIf { !overIpv6 || it.first in Warp.IPV6_NAME_METHODS }
         val won = last?.let { (method, gateway) ->
             note("Free WARP: trying ${method.label} on $gateway, which worked last time")
             try {
@@ -91,7 +104,7 @@ class WarpRunner(private val context: Context, private val log: File) {
                 File(dir, LAST_WAY_FILE).delete()
                 null
             }
-        } ?: race(methods, psiphon, region, progress, sni)
+        } ?: (if (overIpv6) ipv6First(psiphon, region, progress, sni) else null) ?: race(methods, psiphon, region, progress, sni)
         won.gateway?.let { gateway -> runCatching { File(dir, LAST_WAY_FILE).writeText("${won.method.name} $gateway") } }
         val port = keep(won, onDied, sni)
         if (won.psiphonPort == null) return port
@@ -112,6 +125,17 @@ class WarpRunner(private val context: Context, private val log: File) {
         note("Psiphon didn't connect through WARP within ${PSIPHON_READY_MS / 1000} s, so Bridge connects with Fastest (WARP alone) instead")
         exit = null
         return won.port
+    }
+
+    /** The ways for a name whose clean tunnel went over IPv6 (see Warp.IPV6_NAME_METHODS), or null when none works now. */
+    private fun ipv6First(psiphon: Boolean, region: String?, progress: (Int) -> Unit, sni: String): Won? {
+        note("Free WARP: $sni was found clean over IPv6, so that and HTTP/3 go first")
+        return try {
+            race(Warp.IPV6_NAME_METHODS, psiphon, region, progress, sni, timeoutMs = IPV6_FIRST_MS)
+        } catch (e: WarpException) {
+            note("Free WARP: neither works now; trying every way")
+            null
+        }
     }
 
     /**
@@ -216,9 +240,14 @@ class WarpRunner(private val context: Context, private val log: File) {
     /** What testing a name of the user's own gave. */
     enum class Tried { Works, NotServed, Cut, Stopped }
 
+    /** What a run of the finder gave: how many names worked, and whether HTTP/3 got through (null when that wasn't settled). */
+    data class Found(val names: Int, val http3: Boolean?)
+
     private sealed interface Verdict {
-        class Works(val readyMs: Long) : Verdict
-        object Fails : Verdict
+        class Works(val readyMs: Long, val way: Warp.Method) : Verdict
+
+        /** `connected`: a tunnel came up and was then cut; otherwise there never was one. */
+        class Fails(val connected: Boolean) : Verdict
         object Stopped : Verdict
     }
 
@@ -226,14 +255,16 @@ class WarpRunner(private val context: Context, private val log: File) {
      * The SNI finder, as on Windows (diagnoseWarp with find): a quick TLS check of each name at a
      * WARP address, and a real WARP tunnel over HTTP/2 for each name that passes, as soon as it
      * passes, kept busy for half a minute: the firewall lets a tunnel with a name it has learned
-     * connect and cuts it seconds later. Stops once Warp.FINDER_ENOUGH names carried traffic all
+     * connect and cuts it seconds later. Where the network has IPv6 both are done over it too, since
+     * Hamrah-e Aval, for one, blocks WARP over IPv4 only. Some names get a tunnel whatever the check
+     * says (SniList.always). HTTP/3 is tried beside them, for what to tell when no name works. Stops once Warp.FINDER_ENOUGH names carried traffic all
      * along. Those are kept for Free WARP (Warp.Names.found), also when stopped halfway. Runs on
      * the phone's own network; stop() ends it, and so does a finder started later, so only one runs.
      * With `more`, a scan the user asked for, only names that weren't known to be clean count
-     * towards the end, so it always looks for new ones. True when at least one name was found.
+     * towards the end, so it always looks for new ones.
      */
-    fun findNames(more: Boolean = false, progress: (Progress) -> Unit = {}): Boolean {
-        if (!available) return false
+    fun findNames(more: Boolean = false, progress: (Progress) -> Unit = {}): Found {
+        if (!available) return Found(0, null)
         synchronized(FINDER_LOCK) {
             finder?.takeIf { it !== this }?.stop()
             finder = this
@@ -245,17 +276,24 @@ class WarpRunner(private val context: Context, private val log: File) {
         }
     }
 
-    private fun searchNames(more: Boolean, progress: (Progress) -> Unit): Boolean {
+    private fun searchNames(more: Boolean, progress: (Progress) -> Unit): Found {
         dir.mkdirs()
         ensureAccount {}
         refreshNames { Net.direct(it, LIST_MS) }
-        if (cancelled) return false
+        if (cancelled) return Found(0, null)
         val known = if (more) names().working.toSet() else emptySet()
         val names = SniList.pool(names(), SniList.load(dir) { context.assets.open(SniList.ASSET).use { it.readBytes().toString(Charsets.UTF_8) } })
-        note("SNI finder: ${names.size} server names, on your own network")
-        val works = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+        val always = SniList.always(names())
+        val ipv6 = hasIpv6()
+        val ways = nameWays(ipv6)
+        val tally = Warp.Tally()
+        note("SNI finder: ${names.size} server names, on your own network, ${if (ipv6) "over IPv4 and IPv6" else "over IPv4 (this network has no IPv6)"}")
+        val works = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Verdict.Works>>())
         val tested = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val passed = LinkedBlockingQueue<String>()
+        val noTunnel = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        // The names to try in a tunnel, with the ways their check left; the ones that always get one don't wait for it.
+        val passed = LinkedBlockingQueue<Pair<String, List<Warp.Method>>>()
+        names.filter { it in always }.forEach { passed.offer(it to ways) }
         val next = java.util.concurrent.atomic.AtomicInteger()
         val passedCount = java.util.concurrent.atomic.AtomicInteger()
         val until = System.currentTimeMillis() + Warp.FINDER_MAX_MS
@@ -265,14 +303,20 @@ class WarpRunner(private val context: Context, private val log: File) {
         val done = java.util.concurrent.atomic.AtomicInteger()
         val told = { progress(Progress(done.get(), names.size, fresh())) }
         told()
+        val http3Over = java.util.concurrent.atomic.AtomicBoolean()
+        val http3 = java.util.concurrent.atomic.AtomicReference<Boolean?>()
+        val http3Check = Thread { http3.set(http3Works { http3Over.get() }) }.apply { isDaemon = true; start() }
         val screeners = List(Warp.SCREEN_PARALLEL) {
             Thread {
                 while (!cancelled && !enough()) {
                     val i = next.getAndIncrement()
                     if (i >= names.size) break
-                    if (tlsScreen(names[i])) {
-                        passedCount.incrementAndGet()
-                        passed.offer(names[i])
+                    val name = names[i]
+                    val answered = answeringWays(name, ipv6)
+                    if (answered.isNotEmpty()) passedCount.incrementAndGet()
+                    if (name in always) continue
+                    if (answered.isNotEmpty()) {
+                        passed.offer(name to answered)
                     } else {
                         done.incrementAndGet()
                         told()
@@ -283,14 +327,17 @@ class WarpRunner(private val context: Context, private val log: File) {
         val workers = List(Warp.FINDER_PARALLEL) {
             Thread {
                 while (!cancelled && !enough()) {
-                    val name = passed.poll(300, TimeUnit.MILLISECONDS)
+                    val (name, open) = passed.poll(300, TimeUnit.MILLISECONDS)
                         ?: if (screeners.any { it.isAlive } || passed.isNotEmpty()) continue else break
-                    when (val v = testName(name)) {
+                    when (val v = testName(name, open, tally, enough)) {
                         is Verdict.Works -> {
                             tested += name
-                            works += name to v.readyMs
+                            works += name to v
                         }
-                        Verdict.Fails -> tested += name
+                        is Verdict.Fails -> {
+                            tested += name
+                            if (!v.connected) noTunnel += name
+                        }
                         Verdict.Stopped -> continue
                     }
                     done.incrementAndGet()
@@ -300,17 +347,26 @@ class WarpRunner(private val context: Context, private val log: File) {
         }
         workers.forEach { it.join() }
         screeners.forEach { it.join() }
-        val working = works.sortedBy { it.second }.map { it.first }
+        // Only worth the wait when there is no name.
+        if (works.isEmpty() && !cancelled) http3Check.join()
+        http3Over.set(true)
+        val working = works.sortedBy { it.second.readyMs }.map { it.first }
+        val sixes = works.filter { it.second.way == Warp.Method.H2_IPV6 }.map { it.first }.toSet()
         val now = synchronized(NAMES_LOCK) {
-            val updated = names().found(working, tested.toList(), took = works.toMap())
+            val updated = names().found(
+                working, tested.toList(), took = works.associate { it.first to it.second.readyMs }, ipv6 = sixes,
+                // When no name passed the TLS check, the network is to blame, not the names.
+                blameless = if (passedCount.get() == 0) noTunnel.toSet() else emptySet(),
+            )
             saveNames(updated)
             updated.current
         }
         note(
             "SNI finder${if (cancelled) " (stopped)" else ""}: ${passedCount.get()} of ${names.size} passed the TLS check; " +
-                "${working.size} carried a tunnel${if (working.isNotEmpty()) " (${working.joinToString()})" else ""}. Server name now: $now",
+                "${working.size} carried a tunnel${if (working.isNotEmpty()) " (${working.joinToString { if (it in sixes) "$it over IPv6" else it }})" else ""}; " +
+                "HTTP/3 ${when (http3.get()) { true -> "works"; false -> "doesn't get through"; null -> "not settled" }}. Server name now: $now",
         )
-        return working.isNotEmpty()
+        return Found(working.size, http3.get())
     }
 
     /**
@@ -322,16 +378,20 @@ class WarpRunner(private val context: Context, private val log: File) {
         dir.mkdirs()
         ensureAccount {}
         note("SNI: testing $name in a real tunnel, on your own network")
-        if (!tlsScreen(name)) {
-            note("SNI: $name didn't finish a TLS handshake at a WARP address, so it can't carry a tunnel here")
-            return if (cancelled) Tried.Stopped else Tried.NotServed
-        }
-        return when (val v = testName(name)) {
+        val ipv6 = hasIpv6()
+        val answered = answeringWays(name, ipv6)
+        if (cancelled) return Tried.Stopped
+        if (answered.isEmpty()) note("SNI: $name didn't finish a TLS handshake at a WARP address; trying a tunnel all the same")
+        // The way that answered goes first.
+        val ways = nameWays(ipv6)
+        val tally = Warp.Tally().apply { ways.filter { it !in answered }.forEach { add(it, carried = false) } }
+        return when (val v = testName(name, ways, tally)) {
             is Verdict.Works -> {
-                synchronized(NAMES_LOCK) { saveNames(names().found(listOf(name), listOf(name), took = mapOf(name to v.readyMs)).pick(name)) }
+                val six = if (v.way == Warp.Method.H2_IPV6) setOf(name) else emptySet()
+                synchronized(NAMES_LOCK) { saveNames(names().found(listOf(name), listOf(name), took = mapOf(name to v.readyMs), ipv6 = six).pick(name)) }
                 Tried.Works
             }
-            Verdict.Fails -> {
+            is Verdict.Fails -> if (!v.connected && answered.isEmpty()) Tried.NotServed else {
                 synchronized(NAMES_LOCK) { saveNames(names().found(emptyList(), listOf(name))) }
                 Tried.Cut
             }
@@ -339,12 +399,30 @@ class WarpRunner(private val context: Context, private val log: File) {
         }
     }
 
-    /** Whether a WARP address finishes a TLS handshake for `name`, with a certificate for that name. */
-    private fun tlsScreen(name: String): Boolean = try {
+    private fun hasIpv6(): Boolean = network.ipv6()
+
+    /** The ways a name is tried: HTTP/2 over IPv4 and, where there is one, IPv6. */
+    private fun nameWays(ipv6: Boolean) = if (ipv6) listOf(Warp.Method.H2, Warp.Method.H2_IPV6) else listOf(Warp.Method.H2)
+
+    /** The ways over which `name` passes the quick TLS check, asked at once. */
+    private fun answeringWays(name: String, ipv6: Boolean): List<Warp.Method> {
+        var six = false
+        val asked = if (ipv6) Thread { six = tlsScreen(name, network.address6, anyCertificate = true) }.apply { isDaemon = true; start() } else null
+        val four = tlsScreen(name, network.address)
+        asked?.join()
+        return listOfNotNull(Warp.Method.H2.takeIf { four }, Warp.Method.H2_IPV6.takeIf { six })
+    }
+
+    /**
+     * Whether the WARP address finishes a TLS handshake for `name`, with a certificate for that name.
+     * WARP's own gateway over IPv6 shows one certificate for every name, so there any will do: this
+     * only asks whether the firewall lets the name by, and nothing is sent after the handshake.
+     */
+    private fun tlsScreen(name: String, address: String, anyCertificate: Boolean = false): Boolean = try {
         java.net.Socket().use { raw ->
-            raw.connect(InetSocketAddress(Warp.FINDER_ADDRESS, 443), Warp.SCREEN_MS)
+            raw.connect(InetSocketAddress(address, 443), Warp.SCREEN_MS)
             raw.soTimeout = Warp.SCREEN_MS
-            val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            val factory = if (anyCertificate) ANY_CERTIFICATE else javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
             (factory.createSocket(raw, name, 443, true) as javax.net.ssl.SSLSocket).use { s ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     s.sslParameters = s.sslParameters.apply { serverNames = listOf(javax.net.ssl.SNIHostName(name)) }
@@ -352,52 +430,106 @@ class WarpRunner(private val context: Context, private val log: File) {
                 // Android's TLS sockets keep a timeout of their own; without it a silenced name would hang the scan.
                 s.soTimeout = Warp.SCREEN_MS
                 s.startHandshake()
-                HttpsURLConnection.getDefaultHostnameVerifier().verify(name, s.session)
+                anyCertificate || HttpsURLConnection.getDefaultHostnameVerifier().verify(name, s.session)
             }
         }
     } catch (_: Exception) {
         false
     }
 
-    /** One name in a real tunnel: connects, then a small request every few seconds for half a minute; every one must answer. */
-    private fun testName(name: String): Verdict {
+    private class Tunnel(val port: Int, val process: Process, val readyMs: Long)
+
+    /** Starts one Aether and waits until it serves; null when it didn't within `limitMs`, or `over`. Throws when Bridge is stopping. */
+    private fun openTunnel(way: Warp.Method, name: String, tag: String, limitMs: Long, over: () -> Boolean = { false }): Tunnel? {
         val port = freePort()
         val ready = LinkedBlockingQueue<Boolean>()
         val started = System.currentTimeMillis()
-        val process = try {
-            launch(Warp.args(Warp.Method.H2, port, config, sni = name), "sni $name") { _, text -> if (Warp.ready(text, port)) ready.offer(true) }
+        val process = launch(Warp.args(way, port, config, sni = name), tag) { _, text ->
+            if (Warp.ready(text, port)) ready.offer(true) else if (Warp.NO_IPV6.containsMatchIn(text)) ready.offer(false)
+        }
+        while (!cancelled && !over() && System.currentTimeMillis() - started < limitMs) {
+            val up = ready.poll(500, TimeUnit.MILLISECONDS)
+            if (up == true) return Tunnel(port, process, System.currentTimeMillis() - started)
+            if (up == false || exitCode(process) != null) break
+        }
+        end(process)
+        return null
+    }
+
+    private fun end(process: Process) {
+        process.destroy()
+        processes -= process
+    }
+
+    /** One name, each way in turn until one carries it. `over` is asked before another way is begun. */
+    private fun testName(name: String, ways: List<Warp.Method>, tally: Warp.Tally, over: () -> Boolean = { false }): Verdict {
+        val left = ways.toMutableList()
+        var connected = false
+        while (left.isNotEmpty()) {
+            // Asked again for each way: other names may have shown meanwhile which one gets through.
+            val way = tally.order(left).first()
+            left -= way
+            val v = testNameOver(way, name)
+            if (v == Verdict.Stopped) return v
+            tally.add(way, carried = v is Verdict.Works)
+            if (v is Verdict.Works) return v
+            if ((v as Verdict.Fails).connected) connected = true
+            left.retainAll(tally.order(ways))
+            if (left.isNotEmpty() && over()) return Verdict.Stopped
+        }
+        return Verdict.Fails(connected)
+    }
+
+    /** One name in a real tunnel: connects, then a small request every few seconds for half a minute (see Warp.lasted). */
+    private fun testNameOver(way: Warp.Method, name: String): Verdict {
+        val shown = if (way == Warp.Method.H2_IPV6) "$name over IPv6" else name
+        val tunnel = try {
+            openTunnel(way, name, "sni $shown", Warp.FINDER_NAME_MS)
         } catch (_: IOException) {
             return Verdict.Stopped
         }
+        if (tunnel == null) {
+            if (cancelled) return Verdict.Stopped
+            note("SNI finder: $shown gave no tunnel")
+            return Verdict.Fails(connected = false)
+        }
         try {
-            val deadline = started + Warp.FINDER_NAME_MS
-            var up = false
-            while (!up && System.currentTimeMillis() < deadline && exitCode(process) == null) {
-                if (cancelled) return Verdict.Stopped
-                up = ready.poll(500, TimeUnit.MILLISECONDS) != null
-            }
-            if (!up) {
-                note("SNI finder: $name gave no tunnel")
-                return Verdict.Fails
-            }
-            val readyMs = System.currentTimeMillis() - started
             val t0 = System.currentTimeMillis()
-            var lastOk = 0L
-            while (System.currentTimeMillis() - t0 < Warp.PROBE_MS) {
+            var lastOk = -1L
+            val answers = mutableListOf<Boolean>()
+            while (System.currentTimeMillis() - t0 < Warp.PROBE_MS && answers.count { !it } <= Warp.PROBES_LOST) {
                 if (cancelled) return Verdict.Stopped
                 val at = System.currentTimeMillis()
-                if (!Net.pingThroughSocks(port)) {
-                    note("SNI finder: $name ${if (lastOk > 0) "connected, then was cut after ${lastOk / 1000} s" else "connected, but nothing came through"}")
-                    return Verdict.Fails
-                }
-                lastOk = System.currentTimeMillis() - t0
+                val ok = Net.pingThroughSocks(tunnel.port)
+                answers += ok
+                if (ok) lastOk = System.currentTimeMillis() - t0
                 Thread.sleep((Warp.PROBE_EVERY_MS - (System.currentTimeMillis() - at)).coerceAtLeast(0))
             }
-            note("SNI finder: $name works (tunnel in ${readyMs / 100 / 10.0} s)")
-            return Verdict.Works(readyMs)
+            if (cancelled) return Verdict.Stopped
+            if (!Warp.lasted(answers)) {
+                note("SNI finder: $shown ${if (lastOk >= 0) "connected, then was cut after ${lastOk / 1000} s" else "connected, but nothing came through"}")
+                return Verdict.Fails(connected = true)
+            }
+            note("SNI finder: $shown works (tunnel in ${tunnel.readyMs / 100 / 10.0} s${if (false in answers) ", one answer lost" else ""})")
+            return Verdict.Works(tunnel.readyMs, way)
         } finally {
-            process.destroy()
-            processes -= process
+            end(tunnel.process)
+        }
+    }
+
+    /** Whether HTTP/3 carries traffic here, as it does on networks that block or cut HTTP/2; null when stopped or `over` before that was clear. */
+    private fun http3Works(over: () -> Boolean): Boolean? {
+        val tunnel = try {
+            openTunnel(Warp.Method.H3, names().current, "sni check, HTTP/3", Warp.FINDER_H3_MS, over)
+        } catch (_: IOException) {
+            return null
+        }
+        if (tunnel == null) return if (cancelled || over()) null else false
+        try {
+            val ok = Net.pingThroughSocks(tunnel.port) || Net.pingThroughSocks(tunnel.port)
+            return ok.takeIf { it || !cancelled }
+        } finally {
+            end(tunnel.process)
         }
     }
 
@@ -580,7 +712,7 @@ class WarpRunner(private val context: Context, private val log: File) {
 
     /** Starts Aether with its output in the log; `onLine` sees each message. */
     private fun launch(args: List<String>, tag: String, onLine: (Process, String) -> Unit = { _, _ -> }): Process {
-        val builder = ProcessBuilder(listOf(aether.path) + args).directory(dir).redirectErrorStream(true)
+        val builder = ProcessBuilder(listOf(aether.path) + network.args(args)).directory(dir).redirectErrorStream(true)
         builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
         // No new Aether after a cancel, even one that was starting just as it came.
         checkCancelled()
@@ -680,6 +812,20 @@ class WarpRunner(private val context: Context, private val log: File) {
         /** How long each address of the SNI list gets; many networks in Iran never answer for GitHub. */
         private const val LIST_MS = 8_000
         private const val QUICK_MS = 20_000L
+
+        /** As long as the finder gives a name's tunnel to connect. */
+        private const val IPV6_FIRST_MS = Warp.FINDER_NAME_MS
+
+        /** TLS that takes any certificate, for the finder's check over IPv6 only (see tlsScreen). */
+        private val ANY_CERTIFICATE: javax.net.ssl.SSLSocketFactory by lazy {
+            @android.annotation.SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+            val any = object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) = Unit
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) = Unit
+                override fun getAcceptedIssuers() = emptyArray<java.security.cert.X509Certificate>()
+            }
+            javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, arrayOf(any), null) }.socketFactory
+        }
         private val ACCOUNT_LOCK = Any()
         private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
         private const val ATTEMPT_MS = 75_000L
@@ -688,6 +834,16 @@ class WarpRunner(private val context: Context, private val log: File) {
 
         /** With a full-speed exit abroad, Psiphon has to start in that country before the handshake. */
         private const val HANDOFF_MS = 180_000L
+
+        /** Whether the phone's own network has the IPv6 internet: the address it would send from. Connecting a UDP socket sends nothing. */
+        private fun hasInternetIpv6(): Boolean = try {
+            java.net.DatagramSocket().use {
+                it.connect(InetSocketAddress(Warp.FINDER_ADDRESS6, 443))
+                Warp.isInternetIpv6(it.localAddress)
+            }
+        } catch (_: Exception) {
+            false
+        }
 
         fun isAvailable(context: Context) =
             Build.VERSION.SDK_INT >= Warp.MIN_SDK && File(context.applicationInfo.nativeLibraryDir, "libaether.so").exists()

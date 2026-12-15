@@ -391,11 +391,11 @@ class AppModel(context: Context) {
         scanEnd = null
         work.execute {
             runCatching { log.appendText("Free WARP could not connect, so Bridge looks for server names that get through on your network\n") }
-            val found = runCatching { runner.findNames { showScan(runner, it) } }.getOrDefault(false)
+            val found = runCatching { runner.findNames { showScan(runner, it) } }.getOrNull()
             ui {
                 if (finder !== runner) return@ui
-                endScan(failed = false)
-                if (!found || status != VpnState.Status.Stopped || store.selected != tried || store.warpLocation != location || !Warp.isWarp(tried)) return@ui
+                endScan(found)
+                if (found == null || found.names == 0 || status != VpnState.Status.Stopped || store.selected != tried || store.warpLocation != location || !Warp.isWarp(tried)) return@ui
                 runCatching { log.appendText("Free WARP: the SNI finder found server names that get through, so Bridge connects again\n") }
                 // Allowed before, or it couldn't have tried; without that, it waits for the user.
                 // Android may refuse to start it while Bridge is in the background; then the user connects.
@@ -420,7 +420,8 @@ class AppModel(context: Context) {
     /** A run of the SNI finder; `total` is 0 while it gets ready. */
     data class Scan(val done: Int = 0, val total: Int = 0, val works: Int = 0, val stopping: Boolean = false)
 
-    enum class ScanEnd { Done, Stopped, Failed }
+    /** OnlyHttp3: no name got through over HTTP/2, but HTTP/3 works here. */
+    enum class ScanEnd { Done, OnlyHttp3, Stopped, Failed }
 
     /** Free WARP's server names, and the one its tunnel shows now (null without a tunnel). */
     var names by mutableStateOf(Warp.Names())
@@ -483,8 +484,8 @@ class AppModel(context: Context) {
         scanEnd = null
         tried = null
         work.execute {
-            val result = runCatching { runner.findNames(more = true) { showScan(runner, it) } }
-            ui { if (finder === runner) endScan(failed = result.isFailure) }
+            val found = runCatching { runner.findNames(more = true) { showScan(runner, it) } }.getOrNull()
+            ui { if (finder === runner) endScan(found) }
         }
     }
 
@@ -492,12 +493,19 @@ class AppModel(context: Context) {
         ui { if (finder === runner) scan = scan?.copy(done = p.done, total = p.total, works = p.works) }
     }
 
-    private fun endScan(failed: Boolean) {
+    /** `found` is null when the finder couldn't run. */
+    private fun endScan(found: WarpRunner.Found?) {
         val last = scan
         finder = null
         findingNames = false
         scan = null
-        scanEnd = (if (last?.stopping == true) ScanEnd.Stopped else if (failed) ScanEnd.Failed else ScanEnd.Done) to (last?.works ?: 0)
+        val end = when {
+            last?.stopping == true -> ScanEnd.Stopped
+            found == null -> ScanEnd.Failed
+            found.names == 0 && found.http3 == true -> ScanEnd.OnlyHttp3
+            else -> ScanEnd.Done
+        }
+        scanEnd = end to (last?.works ?: 0)
     }
 
     /** Stops the scan; the clean names it found so far are kept. */

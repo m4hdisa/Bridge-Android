@@ -28,15 +28,11 @@ class SniListTest {
     }
 
     @Test
-    fun `the copy in the app is a short, mixed list that starts with the names that worked in Iran`() {
+    fun `the copy in the app starts with the names that always get a tunnel, in the same order`() {
         val bundled = SniList.parse(File("src/main/assets/${SniList.ASSET}").readText())
-        assertTrue("${bundled.size}", bundled.size in 80..160)
-        // The five that were clean on a home line in Iran on 2026-12-14.
-        assertEquals(Warp.MASQUE_SNIS.take(5), bundled.take(5))
-        // Each kind is near the top, so a batch or two already tries them all.
-        val first = bundled.take(18)
-        assertTrue(first.any { it.endsWith(".ir") && it.count { c -> c == '.' } == 1 })
-        assertTrue(first.containsAll(listOf("torob.com", "api.myket.ir", "cdn.jabama.com", "www.coursera.org")))
+        assertTrue("${bundled.size}", bundled.size in 100..SniList.MAX)
+        assertEquals(listOf("www.chess.com", "chatgpt.com", "stackoverflow.com", "www.riotgames.com", "nodejs.org", "www.hubspot.com", "openai.com"), Warp.MASQUE_SNIS)
+        assertEquals(Warp.MASQUE_SNIS, bundled.take(7))
     }
 
     @Test
@@ -66,9 +62,64 @@ class SniListTest {
         assertFalse("site1.example.com" in pool)
         assertTrue("site2.example.com" in pool)
         assertEquals(pool.distinct(), pool)
+        // Bridge's own names and the one the user picked stay, cut or not; a typed one goes first.
+        val picked = Warp.Names("my.example.com", true, cut = (Warp.MASQUE_SNIS + "my.example.com" + "site1.example.com").associateWith { now })
+        assertEquals(listOf("my.example.com") + Warp.MASQUE_SNIS + "site2.example.com", SniList.pool(picked, SniList.parse(list), now).take(9))
         // Everything cut: all of them get another go.
         val all = SniList.pool(Warp.Names(), SniList.parse(list), now)
         assertEquals(all, SniList.pool(Warp.Names(cut = all.associateWith { now }), SniList.parse(list), now))
+    }
+
+    @Test
+    fun `a name is tried over the way that does best on this network`() {
+        val h2 = Warp.Method.H2
+        val six = Warp.Method.H2_IPV6
+        val both = listOf(h2, six)
+        fun tally(ok4: Int, bad4: Int, ok6: Int, bad6: Int) = Warp.Tally().add(h2, true, ok4).add(h2, false, bad4).add(six, true, ok6).add(six, false, bad6)
+        assertEquals(listOf(h2, six), tally(0, 0, 0, 0).order(both))
+        // Once IPv4 failed a name, the next one starts over IPv6.
+        assertEquals(listOf(six, h2), tally(0, 1, 0, 0).order(both))
+        // Where only IPv6 gets through, as on Hamrah-e Aval, IPv4 is soon dropped.
+        assertEquals(listOf(six, h2), tally(0, 2, 1, 3).order(both))
+        assertEquals(listOf(six), tally(0, 6, 1, 3).order(both))
+        // While neither carries a name, both are still tried.
+        assertEquals(2, tally(0, 9, 0, 9).order(both).size)
+        assertEquals(listOf(h2), tally(0, 9, 4, 0).order(listOf(h2)))
+    }
+
+    @Test
+    fun `one lost answer is forgiven, unless it is the last`() {
+        assertTrue(Warp.lasted(listOf(true, true, false, true, true)))
+        assertTrue(Warp.lasted(listOf(false, true, true)))
+        assertFalse(Warp.lasted(listOf(true, true, true, true, false)))
+        assertFalse(Warp.lasted(listOf(true, false, false, true)))
+        assertFalse(Warp.lasted(emptyList()))
+    }
+
+    @Test
+    fun `only an internet address counts as IPv6`() {
+        fun six(address: String) = Warp.isInternetIpv6(java.net.InetAddress.getByName(address))
+        for (good in listOf("2a01:5ec0::1", "2001:db8::1", "2606:4700:103::1", "3fff::1")) assertTrue(good, six(good))
+        for (bad in listOf("fe80::1", "fd00::1", "::1", "::", "2001:0:1234::1", "2002:c000:204::1", "10.0.0.2", "64:ff9b::1")) assertFalse(bad, six(bad))
+        assertFalse(Warp.isInternetIpv6(null))
+        assertTrue(Warp.isGateway("[${Warp.FINDER_ADDRESS6}]:443"))
+    }
+
+    @Test
+    fun `a name found over IPv6 is remembered as such until it works over IPv4 or fails`() {
+        val found = Warp.Names().found(listOf("torob.com", "claude.ai"), listOf("torob.com", "claude.ai"), now, ipv6 = setOf("torob.com"))
+        assertEquals(setOf("torob.com"), found.ipv6)
+        assertEquals(found, Warp.Names.fromJson(found.toJson()))
+        assertEquals(setOf("torob.com"), found.found(listOf("poe.com"), listOf("poe.com"), now).ipv6)
+        assertEquals(emptySet<String>(), found.found(listOf("torob.com"), listOf("torob.com"), now).ipv6)
+        assertEquals(emptySet<String>(), found.found(emptyList(), listOf("torob.com"), now).ipv6)
+    }
+
+    @Test
+    fun `names that failed with the whole network aren't marked`() {
+        val after = Warp.Names().found(emptyList(), listOf("torob.com", "claude.ai"), now, blameless = setOf("torob.com"))
+        assertFalse(after.recentlyCut("torob.com", now))
+        assertTrue(after.recentlyCut("claude.ai", now))
     }
 
     @Test
