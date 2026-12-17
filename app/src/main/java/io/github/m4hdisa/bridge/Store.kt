@@ -176,6 +176,22 @@ class Store(context: Context) {
         get() = prefs.getBoolean("detailedLog", false)
         set(value) = prefs.edit().putBoolean("detailedLog", value).apply()
 
+    /**
+     * Set while a connection that has proven itself is up, and taken away when it ends in any way
+     * Bridge takes part in (see KeepUp). Still there in a new process: Android ended Bridge.
+     * Written at once, since the process may not last.
+     */
+    var upMark: String?
+        get() = prefs.getString("upMark", null)
+        set(value) {
+            if (value != upMark) prefs.edit().putString("upMark", value).commit()
+        }
+
+    /** Android ended Bridge while it was connected, and the user hasn't been told yet. */
+    var cutByPhone: Boolean
+        get() = prefs.getBoolean("cutByPhone", false)
+        set(value) = prefs.edit().putBoolean("cutByPhone", value).apply()
+
     /** For the emulator test only: Bridge's own traffic normally skips the VPN, so it can reach servers directly. */
     var includeSelf: Boolean
         get() = prefs.getBoolean("includeSelf", false)

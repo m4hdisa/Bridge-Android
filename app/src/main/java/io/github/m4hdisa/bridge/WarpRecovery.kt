@@ -22,16 +22,17 @@ class WarpRecovery(private val waits: List<Long> = WAITS) {
      * phone's own internet works; it is only asked when a try is due, since connecting again
      * can't help when the whole network is down. `otherName` asks whether Free WARP has another
      * server name the firewall hasn't cut: then there is something new to try, so no wait. Each one
-     * that fails is marked as cut, so this ends.
+     * that fails is marked as cut, so this ends. `slept`: the phone was asleep since the last check
+     * that worked, which is how a tunnel usually dies; the user is waiting now, so it takes less.
      */
-    fun afterCheck(ok: Boolean, now: Long, internet: () -> Boolean, otherName: () -> Boolean = { false }): Boolean {
+    fun afterCheck(ok: Boolean, now: Long, internet: () -> Boolean, slept: Boolean = false, otherName: () -> Boolean = { false }): Boolean {
         if (ok) {
             failingSince = -1
             tries = 0
             return false
         }
         if (failingSince < 0) failingSince = now
-        if (now - failingSince < FAIL_FOR_MS) return false
+        if (now - failingSince < (if (slept) FAIL_FOR_ASLEEP_MS else FAIL_FOR_MS)) return false
         if (tries > 0 && now - lastAt < waits[minOf(tries, waits.lastIndex)] && !otherName()) return false
         if (!internet()) return false
         tries++
@@ -43,6 +44,12 @@ class WarpRecovery(private val waits: List<Long> = WAITS) {
     companion object {
         /** How long the checks must fail without a break: a few lost answers are not yet a dead tunnel. */
         const val FAIL_FOR_MS = 15_000L
+
+        /** The same once the phone has been asleep: two failed checks in a row, the second right after the first. */
+        const val FAIL_FOR_ASLEEP_MS = 3_000L
+
+        /** Asleep for at least this long since the last check that worked. */
+        const val ASLEEP_MS = 30_000L
 
         /** How often the connection is checked. */
         const val CHECK_EVERY_MS = 5_000L

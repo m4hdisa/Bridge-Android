@@ -68,6 +68,7 @@ import androidx.core.os.LocaleListCompat
 import io.github.m4hdisa.bridge.AppModel
 import io.github.m4hdisa.bridge.BuildConfig
 import io.github.m4hdisa.bridge.InstalledApp
+import io.github.m4hdisa.bridge.KeepUp
 import io.github.m4hdisa.bridge.R
 import io.github.m4hdisa.bridge.UpdateState
 import kotlinx.coroutines.launch
@@ -348,6 +349,13 @@ fun SettingsPage(model: AppModel, onOpenApps: () -> Unit) {
                 LinkRow(Icons.Smartphone, stringResource(R.string.apps_on_vpn), if (model.perApp) stringResource(R.string.apps_count, model.chosenApps.size) else stringResource(R.string.apps_every), onClick = onOpenApps)
             }
             SetGroup(stringResource(R.string.connection)) {
+                val phone = androidx.compose.ui.platform.LocalContext.current
+                LinkRow(
+                    Icons.Power,
+                    stringResource(R.string.background_title),
+                    stringResource(if (model.backgroundAllowed) R.string.background_on else R.string.background_off),
+                ) { KeepUp.ask(phone) }
+                HorizontalDivider(color = Bridge.border)
                 ToggleRow(Icons.MapPin, stringResource(R.string.bypass_iran), stringResource(R.string.bypass_iran_hint), model.bypassIran, { model.changeBypassIran(it) })
                 HorizontalDivider(color = Bridge.border)
                 ToggleRow(Icons.Zap, stringResource(R.string.fake_ip), stringResource(R.string.fake_ip_hint), model.fakeIp, { model.changeFakeIp(it) })

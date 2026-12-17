@@ -459,4 +459,11 @@
     <string name="test_no_udp">Calls may not work</string>
     <string name="test_mbps">%1$s Mbps</string>
     <string name="test_ways">Best ways found</string>
+
+    <!-- 0.6.0 staying connected with Bridge closed -->
+    <string name="background_title">Run in the background</string>
+    <string name="background_on">Allowed: the battery saver leaves Bridge alone</string>
+    <string name="background_off">Not allowed yet: the phone may end the connection after you close Bridge</string>
+    <string name="background_cut">The phone closed Bridge while it was connected. Let it run in the background so this doesn\'t happen.</string>
+    <string name="background_allow">Allow</string>
 </resources>

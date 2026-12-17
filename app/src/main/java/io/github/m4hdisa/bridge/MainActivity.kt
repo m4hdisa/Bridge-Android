@@ -145,6 +145,12 @@ class MainActivity : AppCompatActivity() {
         model.visible = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Android's question about the background is drawn over Bridge, so this comes after its answer.
+        model.readBackground()
+    }
+
     override fun onStop() {
         model.visible = false
         super.onStop()
@@ -202,11 +208,19 @@ private fun BridgeApp(model: AppModel, page: Screen, onPage: (Screen) -> Unit, o
         val text = context.getString(m.res, *m.args.toTypedArray())
         val action = when (m.action) {
             Message.Action.Reconnect -> context.getString(R.string.reconnect)
+            Message.Action.AllowBackground -> context.getString(R.string.background_allow)
             null -> null
         }
         model.messageShown(m)
-        val result = snackbar.showSnackbar(text, actionLabel = action, withDismissAction = action == null)
-        if (result == SnackbarResult.ActionPerformed && m.action == Message.Action.Reconnect) model.reconnect()
+        // With an action it stays until it is answered, so the one about the background needs a way to say no.
+        val result = snackbar.showSnackbar(text, actionLabel = action, withDismissAction = m.action != Message.Action.Reconnect)
+        if (result == SnackbarResult.ActionPerformed) {
+            when (m.action) {
+                Message.Action.Reconnect -> model.reconnect()
+                Message.Action.AllowBackground -> KeepUp.ask(context)
+                null -> Unit
+            }
+        }
     }
 
     // The log follows the connection while it is on screen.

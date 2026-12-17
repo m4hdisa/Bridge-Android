@@ -195,8 +195,9 @@ private fun ConnectionCard(model: AppModel, canConnect: Boolean, mapHeight: Dp) 
         if (mapHeight > 0.dp) {
             WorldMap(
                 home = model.homeCountry,
-                exitCountry = if (running) health.country else null,
-                exitAt = if (running) health.at else null,
+                // A server that doesn't answer keeps its place for when it does, but no line goes there.
+                exitCountry = if (running && health.state != Health.State.Failed) health.country else null,
+                exitAt = if (running && health.state != Health.State.Failed) health.at else null,
                 height = mapHeight,
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp),
             )

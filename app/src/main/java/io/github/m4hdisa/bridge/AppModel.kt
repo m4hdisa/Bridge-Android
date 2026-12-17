@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 
 /** A short message for the bar at the bottom; `res` is formatted with `args` where it is shown. */
 data class Message(@param:StringRes val res: Int, val args: List<Any> = emptyList(), val action: Action? = null, val id: Long = System.nanoTime()) {
-    enum class Action { Reconnect }
+    enum class Action { Reconnect, AllowBackground }
 }
 
 /** An app that can be put on the VPN. */
@@ -47,6 +47,24 @@ data class Health(
     val checkedAt: Long = 0,
 ) {
     enum class State { Idle, Checking, Ok, Failed }
+
+    /**
+     * What to show when Bridge is opened again on the same connection: where it leaves from stays,
+     * since it is asked again behind it. A delay measured too long ago isn't "Live" any more, so it
+     * waits for the next answer; a server that didn't answer stays so until it does.
+     */
+    fun reopened(now: Long): Health = when {
+        state == State.Failed || state == State.Ok && now - checkedAt <= HEALTH_HIDDEN_EVERY_MS + 5_000 -> this
+        else -> copy(state = State.Checking, delay = 0, checkedAt = 0)
+    }
+
+    /** An answer, with where the connection leaves from as far as it is known. */
+    fun answered(delay: Int, exit: Exit?, now: Long) = Health(State.Ok, delay, exit?.ip, exit?.country, exit?.city, exit?.at, now)
+
+    /** Too many checks without an answer: the place is kept, for when it answers again. */
+    fun failed() = copy(state = State.Failed, delay = 0, checkedAt = 0)
+
+    val exit: Exit? get() = if (ip != null && country != null) Exit(ip, country, city, at) else null
 }
 
 /** How often Bridge looks for an update by itself, and how long "Later" lasts. */
@@ -69,6 +87,9 @@ private const val FOX_PING_AFTER_MS = 5_000L
 /** Opening Firefox VPN's box measures its locations by itself at most this often. */
 private const val FOX_PING_EVERY_MS = 10 * 60 * 1000L
 
+/** How long after Bridge opens it says that the phone had closed it. */
+private const val TELL_CUT_AFTER_MS = 4_000L
+
 /** How long after Bridge opens the Telegram channel is offered, as on Windows. */
 private const val TELEGRAM_AFTER_MS = 8_000L
 
@@ -83,7 +104,8 @@ class AppModel(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val parsed = ConcurrentHashMap<String, Result<ParsedLink>>()
 
-    var status by mutableStateOf(VpnState.status)
+    /** Stopped until onVpnState has looked: a connection made before the screens were opened (the tile, or Android bringing it back) then counts as a new one. */
+    var status by mutableStateOf(VpnState.Status.Stopped)
         private set
     var vpnError by mutableStateOf(VpnState.error)
         private set
@@ -221,6 +243,17 @@ class AppModel(context: Context) {
     private val updater = Updater(app)
     private var updateRun: Any? = null
 
+    /** Whether Bridge is on screen: the connection is checked every second only then, to spare the battery. */
+    var visible = true
+        set(value) {
+            val shown = value && !field
+            field = value
+            if (!running) return
+            if (value) startHealthChecks(fresh = false)
+            // What was used while nobody looked is added up by sing-box, so the reading starts fresh with it.
+            if (shown) startTraffic()
+        }
+
     private val stateListener: () -> Unit = { onVpnState() }
 
     init {
@@ -229,6 +262,7 @@ class AppModel(context: Context) {
         loadNames()
         onVpnState()
         findHome()
+        tellIfCut()
         work.execute {
             val last = WayTester(app, waysLog) {}.last()
             val bridges = runCatching { freeWays.ownBridges }.getOrDefault(emptyList())
@@ -242,6 +276,37 @@ class AppModel(context: Context) {
     }
 
     private val waysLog get() = File(app.filesDir, BridgeVpnService.WARP_LOG_FILE)
+
+    // ---------- staying connected with Bridge closed ----------
+
+    /** The phone lets Bridge run in the background without its battery saver ending it. */
+    var backgroundAllowed by mutableStateOf(KeepUp.isAllowed(app))
+        private set
+
+    fun readBackground() {
+        backgroundAllowed = KeepUp.isAllowed(app)
+    }
+
+    /**
+     * Says it once when the phone ended Bridge while it was connected, with the way to stop that.
+     * A moment after opening: Android may be starting the connection again just then.
+     */
+    private fun tellIfCut() {
+        val cut = KeepUp.wasCut(app)
+        main.postDelayed({
+            // Still off: Android didn't bring it back, so this is the only place that notices.
+            if (cut && VpnState.status == VpnState.Status.Stopped && KeepUp.wasCut(app)) {
+                val reason = KeepUp.reason(app)
+                work.execute { runCatching { waysLog.appendText("The phone closed Bridge while it was connected ($reason)\n") } }
+                KeepUp.ended(app)
+                store.cutByPhone = true
+            }
+            if (!store.cutByPhone) return@postDelayed
+            store.cutByPhone = false
+            readBackground()
+            if (!backgroundAllowed) say(R.string.background_cut, action = Message.Action.AllowBackground)
+        }, TELL_CUT_AFTER_MS)
+    }
 
     fun close() {
         VpnState.removeListener(stateListener)
@@ -394,7 +459,7 @@ class AppModel(context: Context) {
             connect(pendingPermission ?: noPrompt)
         }
         if (status == VpnState.Status.Running) {
-            connectedAt = System.currentTimeMillis()
+            connectedAt = VpnState.session?.since ?: System.currentTimeMillis()
             VpnState.session?.note?.let { say(it) }
             findHome()
             // GitHub may only be reachable now, through the VPN.
@@ -675,28 +740,22 @@ class AppModel(context: Context) {
         telegramInvite = true
     }
 
-    /** Whether Bridge is on screen: the connection is checked every second only then, to spare the battery. */
-    var visible = true
-        set(value) {
-            val shown = value && !field
-            field = value
-            if (!running) return
-            if (value) checkNow()
-            // What was used while nobody looked is added up by sing-box, so the reading starts fresh with it.
-            if (shown) startTraffic()
-        }
-
     /**
      * A real request through the VPN every second while connected and on screen (every 30 seconds
      * when not); a check still running is never started again. The exit address once per server.
      * Only HEALTH_MISSES failed checks in a row say the server isn't answering, since one lost
      * answer is not yet a dead server. As on Windows (checkHealth in src/main/core.ts).
+     * Not `fresh`: Bridge was only opened again, so what is known stays on screen meanwhile.
      */
-    private fun startHealthChecks() {
+    private fun startHealthChecks(fresh: Boolean = true) {
         val round = ++healthRound
-        health = Health(Health.State.Checking)
+        health = if (fresh) Health(Health.State.Checking) else health.reopened(System.currentTimeMillis())
+        // Where the connection leaves from, and the server that is true for.
+        var exit = health.exit
+        var exitFor = currentTag.takeIf { exit != null }
         work.execute {
-            var exitFor: String? = null
+            // Asked again each time Bridge is opened: the address may have changed.
+            var ask = true
             var misses = 0
             while (round == healthRound) {
                 val session = VpnState.session ?: break
@@ -704,19 +763,18 @@ class AppModel(context: Context) {
                 val delay = Clash.delay(session.clash, "proxy", 8_000)
                 val now = Clash.current(session.clash)
                 misses = if (delay > 0) 0 else misses + 1
-                var ip = health.ip
-                var country = health.country
-                var city = health.city
-                var at = health.at
                 var moved = false
-                if (delay > 0 && (exitFor != now || ip == null) && (visible || exitFor != now)) {
-                    val exit = exitLocation(session.proxy)
-                    ip = exit?.ip
-                    country = exit?.country
-                    city = exit?.city
-                    at = exit?.at
+                if (delay > 0 && (exitFor != now || ask || exit == null) && (visible || exitFor != now)) {
+                    // The answer is shown at once; asking for the place can take seconds.
+                    val known = exit
+                    if (known != null && exitFor == now) ui { if (round == healthRound) health = health.answered(delay, known, System.currentTimeMillis()) }
+                    val found = exitLocation(session.proxy)
+                    // No word about the same way out: what was known still holds.
+                    if (found != null || exitFor != now) exit = found
                     exitFor = now
+                    ask = false
                     // Remembered for the config's flag; Free WARP isn't in the list.
+                    val country = found?.country
                     val id = now?.let { session.idOf(it) }
                     if (country != null && id != null && id != AUTO && !Ways.isWay(id)) {
                         store.update(id) { it.copy(exit = country) }
@@ -724,12 +782,13 @@ class AppModel(context: Context) {
                     }
                 }
                 val failed = misses >= HEALTH_MISSES
+                val place = exit
                 ui {
                     if (round == healthRound) {
                         currentTag = now
                         health = when {
-                            delay > 0 -> Health(Health.State.Ok, delay, ip, country, city, at, System.currentTimeMillis())
-                            failed -> Health(Health.State.Failed)
+                            delay > 0 -> health.answered(delay, place, System.currentTimeMillis())
+                            failed -> health.failed()
                             else -> health
                         }
                         if (moved) servers = store.servers

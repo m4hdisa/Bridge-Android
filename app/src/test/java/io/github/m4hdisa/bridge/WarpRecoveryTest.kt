@@ -48,6 +48,18 @@ class WarpRecoveryTest {
     }
 
     @Test
+    fun `after the phone slept two failed checks in a row are enough`() {
+        val r = WarpRecovery()
+        assertFalse(r.afterCheck(false, 0, up, slept = true))
+        assertFalse(r.afterCheck(false, 1_000, up, slept = true))
+        assertTrue(r.afterCheck(false, 5_000, up, slept = true))
+        // Still only with the phone's own internet working.
+        val offline = WarpRecovery()
+        assertFalse(offline.afterCheck(false, 0, down, slept = true))
+        assertFalse(offline.afterCheck(false, 5_000, down, slept = true))
+    }
+
+    @Test
     fun `another clean server name is tried without waiting`() {
         val r = WarpRecovery()
         assertFalse(r.afterCheck(false, 0, up))

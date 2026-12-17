@@ -12,8 +12,9 @@ object VpnState {
      * Through a free way, `hops` are the tunnels really opened (outer first), `relayed` says the
      * outer one only carries the other there, `failed` are the relays that didn't answer before it
      * (null is the phone's own line), and `note` is something the dashboard should say about it.
+     * `since` is when it came up: the screens may open long after.
      */
-    class Session(val clash: LocalAccess, val proxy: LocalAccess, val tags: Map<String, String>, val hops: List<Hop> = emptyList(), val relayed: Boolean = false, val failed: List<Ways.Past> = emptyList(), val note: Int? = null) {
+    class Session(val clash: LocalAccess, val proxy: LocalAccess, val tags: Map<String, String>, val hops: List<Hop> = emptyList(), val relayed: Boolean = false, val failed: List<Ways.Past> = emptyList(), val note: Int? = null, val since: Long = System.currentTimeMillis()) {
         fun idOf(tag: String): String? = if (tag == AUTO) AUTO else tags.entries.firstOrNull { it.value == tag }?.key ?: tags.entries.firstOrNull { BoxConfig.isWarpTag(tag) && BoxConfig.isWarpTag(it.value) }?.key
     }
 

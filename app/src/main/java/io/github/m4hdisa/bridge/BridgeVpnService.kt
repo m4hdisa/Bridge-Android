@@ -82,20 +82,50 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var stopping = false
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
 
+    /**
+     * Sticky: when Android ends Bridge while it is connected (the phone ran short of memory, or its
+     * battery saver did it), Android starts this again with no intent, and Bridge connects again.
+     */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopVpn()
             return START_NOT_STICKY
         }
-        if (VpnState.status != VpnState.Status.Stopped) return START_NOT_STICKY
+        if (VpnState.status != VpnState.Status.Stopped) return START_STICKY
+        if (intent == null) return startAfterPhone()
+        KeepUp.ended(this)
         stopping = false
         recovery = WarpRecovery()
         VpnState.set(VpnState.Status.Starting)
         showNotification()
         // Connecting again after the SNI finder: its lines stay in the log, above this connection.
-        val keepLogs = intent?.getBooleanExtra(EXTRA_KEEP_LOGS, false) == true
+        val keepLogs = intent.getBooleanExtra(EXTRA_KEEP_LOGS, false)
         Thread { startVpn(again = keepLogs) }.start()
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /** Android ended Bridge and started this service again: connects as before, if that connection was a working one. */
+    private fun startAfterPhone(): Int {
+        val wasUp = KeepUp.wasCut(this)
+        // Taken away first: a connection that ends Bridge itself is not started over and over.
+        KeepUp.ended(this)
+        // Another VPN may have taken over meanwhile.
+        if (!wasUp || prepare(this) != null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        Store(this).cutByPhone = true
+        stopping = false
+        recovery = WarpRecovery()
+        // Newer Android versions may refuse this with Bridge in the background; then it stays off.
+        if (runCatching { showNotification() }.isFailure) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        VpnState.set(VpnState.Status.Starting)
+        warpNote("The phone closed Bridge while it was connected (${KeepUp.reason(this)}), so it connects again")
+        Thread { startVpn(again = true) }.start()
+        return START_STICKY
     }
 
     /** Free WARP's tries at connecting again, for the connection the user started. */
@@ -171,6 +201,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             VpnState.session = VpnState.Session(clash, proxy, built.tags, way?.hops.orEmpty(), way?.relayed == true, way?.failed.orEmpty(), way?.note)
             VpnState.set(VpnState.Status.Running)
             showSpeed(clash)
+            markProven(clash)
             // The account a public starter one stood in for, made through the tunnel now that it works.
             warp?.let { w -> Thread { runCatching { w.replaceStarterAccount(proxy) } }.apply { isDaemon = true }.start() }
             if (way != null) watchWay(clash, way, input.warpSpares)
@@ -266,13 +297,24 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private fun fail(error: String?) {
         if (stopping) return
         stopping = true
+        KeepUp.ended(this)
         VpnState.set(VpnState.Status.Stopping)
         runCatching { tunnels?.stop() }
         runCatching { nameFinder?.stop() }
         Thread { synchronized(lock) { cleanUp(error) } }.start()
     }
 
+    /** Once the connection has lasted a minute, Bridge brings it back if Android ends Bridge. */
+    private fun markProven(clash: LocalAccess) {
+        Thread {
+            Thread.sleep(KeepUp.PROVEN_MS)
+            // Under the lock, so a disconnect at the same moment can't be followed by the mark.
+            synchronized(lock) { if (isLive(clash)) KeepUp.proven(this) }
+        }.apply { isDaemon = true }.start()
+    }
+
     private fun cleanUp(error: String?) {
+        KeepUp.ended(this)
         tearDown()
         runCatching { nameFinder?.stop() }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -318,16 +360,24 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             var proven = false
             // Said once: after that the usual waits between tries go on.
             var endSeen = false
+            // How long the phone had slept, in all, at the last check that worked: the first clock goes on in its sleep.
+            fun asleep() = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+            var asleepAtOk = asleep()
+            var again = false
             fun ended() = !endSeen && (programEnded || tunnels?.alive == false)
             if (runner != null) keepNameReserve(runner)
             while (true) {
-                val until = SystemClock.elapsedRealtime() + WarpRecovery.CHECK_EVERY_MS
+                val until = SystemClock.elapsedRealtime() + if (again) 0 else WarpRecovery.CHECK_EVERY_MS
                 while (isLive(clash) && !ended() && SystemClock.elapsedRealtime() < until) Thread.sleep(1_000)
                 if (!isLive(clash)) return@Thread
                 val gone = ended()
                 if (gone) endSeen = true
-                val ok = !gone && Clash.delay(clash, "proxy", CHECK_TIMEOUT_MS) > 0
+                val slept = asleep() - asleepAtOk >= WarpRecovery.ASLEEP_MS
+                val ok = !gone && Clash.delay(clash, "proxy", if (slept) ASLEEP_TIMEOUT_MS else CHECK_TIMEOUT_MS) > 0
                 if (!isLive(clash)) return@Thread
+                if (ok) asleepAtOk = asleep()
+                // Dead after the phone's sleep? Asked once more at once, not a few seconds later.
+                again = slept && !ok && !again
                 val lived = SystemClock.elapsedRealtime() - upAt
                 if (ok && !proven && lived >= Warp.WAY_PROVEN_MS) {
                     proven = true
@@ -336,8 +386,10 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 if (!ok && runner != null) keepNameReserve(runner)
                 // A program that ended isn't coming back, so there is nothing to wait for.
                 val now = gone && recovery.tries == 0 && internetWorks()
-                if (!now && !recovery.afterCheck(ok, SystemClock.elapsedRealtime(), ::internetWorks) { runner?.hasOtherName(lived) == true }) continue
+                if (!now && !recovery.afterCheck(ok, SystemClock.elapsedRealtime(), ::internetWorks, slept) { runner?.hasOtherName(lived) == true }) continue
                 programEnded = false
+                again = false
+                asleepAtOk = asleep()
                 runner?.lostTraffic(lived)
                 if (runner?.movable == true && spares.isNotEmpty()) {
                     val port = runCatching { runner.move(slots.map { it.second }.filter { it != inUse }) }.getOrNull()
@@ -731,6 +783,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         private const val FAKEIP_CACHE = "fakeip-cache.db"
         private const val RESOLVE_TIMEOUT_MS = 5_000L
         private const val CHECK_TIMEOUT_MS = 8_000
+        private const val ASLEEP_TIMEOUT_MS = 5_000
         private val INTERNET_CHECKS = listOf(AppModel.TRACE_URL, "https://connectivitycheck.gstatic.com/generate_204")
         private const val TAG = "Bridge"
         private const val CHANNEL = "vpn"
