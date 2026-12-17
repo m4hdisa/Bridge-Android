@@ -24,10 +24,12 @@ data class BoxInput(
     val xrayPorts: Map<String, Int> = emptyMap(),
     val xrayAuth: LocalAccess? = null,
     val directIps: List<String> = emptyList(),
-    /** Free WARP's local SOCKS port (Aether, or Psiphon inside it), when it is the server in use. */
-    val warpPort: Int? = null,
-    /** Firefox VPN's local SOCKS port (Arman VPN's core), when it is the server in use. */
-    val foxPort: Int? = null,
+    /** The local SOCKS port of the free way in use (see Tunnels), when one is chosen instead of a server. */
+    val wayPort: Int? = null,
+    /** Ports for Free WARP to move to when its tunnel goes silent; nothing listens there until then (see WarpRunner.move). */
+    val warpSpares: List<Int> = emptyList(),
+    /** The way carries TCP only: browsers are told not to try QUIC (HTTP/3), so they needn't wait for it to fail. */
+    val tcpOnly: Boolean = false,
     /** Instant made-up answers for names (see build); off: real answers over DNS-over-HTTPS. */
     val fakeIp: Boolean = true,
     /** sing-box's cache file, which keeps the made-up answers across reconnects. */
@@ -59,6 +61,19 @@ object BoxConfig {
     const val TEST_URL = "https://www.gstatic.com/generate_204"
     const val WARP_TAG = "warp"
     const val FOX_TAG = "firefox"
+    const val WAY_TAG = "way"
+
+    /** The outbound a free way has in the config. */
+    fun tagOf(selected: String): String = when (Ways.kindOf(selected)) {
+        WayKind.Warp -> WARP_TAG
+        WayKind.Firefox -> FOX_TAG
+        else -> WAY_TAG
+    }
+
+    /** Free WARP has several outbounds: its own and the ones it moves to. */
+    fun isWarpTag(tag: String?) = tag != null && tag.startsWith(WARP_TAG)
+    private fun isWayTag(tag: String) = isWarpTag(tag) || tag == FOX_TAG || tag == WAY_TAG
+    fun warpSpareTag(i: Int) = "$WARP_TAG-${i + 2}"
     const val FAKE_RANGE = "198.18.0.0/15"
 
     /** Where Iran's DNS points blocked sites. */
@@ -80,18 +95,17 @@ object BoxConfig {
             tags[id] = tag
             outbounds.put(outbound.put("tag", tag))
         }
-        // Free WARP and Firefox VPN are never in Auto: each is only in the config when it was chosen.
+        // The free ways are never in Auto: one is only in the config when it was chosen.
         val autoCandidates = tags.values.toList()
-        input.warpPort?.let { port ->
-            tags[Warp.ID] = WARP_TAG
-            outbounds.put(JSONObject().put("type", "socks").put("tag", WARP_TAG).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
-        }
-        input.foxPort?.let { port ->
-            tags[Fox.ID] = FOX_TAG
-            outbounds.put(JSONObject().put("type", "socks").put("tag", FOX_TAG).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
+        fun local(tag: String, port: Int) = outbounds.put(JSONObject().put("type", "socks").put("tag", tag).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
+        input.wayPort?.let { port ->
+            val tag = tagOf(input.selected)
+            tags[input.selected] = tag
+            local(tag, port)
+            if (tag == WARP_TAG) input.warpSpares.forEachIndexed { i, p -> local(warpSpareTag(i), p) }
         }
         require(tags.isNotEmpty()) { "no servers" }
-        val autoTags = input.auto.mapNotNull { id -> tags[id]?.takeIf { it != WARP_TAG && it != FOX_TAG } }.ifEmpty { autoCandidates }
+        val autoTags = input.auto.mapNotNull { id -> tags[id]?.takeIf { !isWayTag(it) } }.ifEmpty { autoCandidates }
         val useAuto = autoCandidates.size > 1
         val choices = JSONArray()
         if (useAuto) {
@@ -108,6 +122,7 @@ object BoxConfig {
             choices.put(AUTO)
         }
         tags.values.forEach { choices.put(it) }
+        if (tags.containsValue(WARP_TAG)) input.warpSpares.indices.forEach { choices.put(warpSpareTag(it)) }
         val default = tags[input.selected] ?: if (useAuto) AUTO else autoCandidates.firstOrNull() ?: tags.values.first()
         outbounds.put(JSONObject().put("type", "selector").put("tag", "proxy").put("outbounds", choices).put("default", default).put("interrupt_exist_connections", true))
         outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
@@ -127,6 +142,10 @@ object BoxConfig {
         // refused at once, so the app asks for the real address instead of waiting.
         if (!input.fakeIp) routeRules.put(JSONObject().put("ip_cidr", JSONArray().put(FAKE_RANGE)).put("action", "reject"))
         routeRules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        if (input.tcpOnly) {
+            // Sites announce HTTP/3 in this DNS answer; without it, and refused at once, browsers use TCP straight away.
+            dnsRules.put(JSONObject().put("query_type", JSONArray().put("HTTPS")).put("action", "predefined").put("rcode", "NOERROR"))
+        }
         if (input.bypassIran) {
             dnsRules.put(JSONObject().put("domain_suffix", JSONArray().put(".ir")).put("server", "local"))
             routeRules.put(JSONObject().put("domain_suffix", JSONArray().put(".ir")).put("outbound", "direct"))
@@ -135,6 +154,8 @@ object BoxConfig {
                 routeRules.put(JSONObject().put("rule_set", JSONArray().put("geosite-ir").put("geoip-ir")).put("outbound", "direct"))
             }
         }
+
+        if (input.tcpOnly) routeRules.put(JSONObject().put("inbound", JSONArray().put("tun-in")).put("network", "udp").put("port", 443).put("action", "reject").put("no_drop", true))
 
         // After the Iranian rules, so Iranian sites still get their real addresses from the phone's DNS.
         if (input.fakeIp) dnsRules.put(JSONObject().put("query_type", JSONArray().put("A").put("AAAA")).put("server", "fake"))

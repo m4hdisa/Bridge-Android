@@ -50,7 +50,7 @@ class PageShots {
         // Free WARP shows as it does on a phone that has Aether.
         val libs = File("build/shot-libs").absoluteFile.apply { mkdirs() }
         File(libs, "libaether.so").writeText("")
-        File(libs, "libfox.so").writeText("")
+        for (name in listOf("fox", "free", "tor", "psiphon")) File(libs, "lib$name.so").writeText("")
         context.applicationInfo.nativeLibraryDir = libs.path
         store.replaceSubscription(
             sub,
@@ -198,6 +198,91 @@ class PageShots {
             scenario.onActivity { App.model(it).closeTelegramInvite() }
         }
     }
+
+    /** The free ways: the dashboard's path, the Servers page's boxes, the pickers and the full test. */
+    private fun shootWays(prefix: String) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        fun text(id: Int) = context.getString(id)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun settle() {
+                shadowOf(Looper.getMainLooper()).idle()
+                compose.waitForIdle()
+            }
+            fun shot(name: String, sheet: Boolean = false) {
+                settle()
+                (if (sheet) compose.onAllNodes(isRoot()).onLast() else compose.onRoot()).captureRoboImage(File(out, "$prefix-ways-$name.png").path)
+            }
+            val reset = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + 18 * 86_400_000L).toString()
+            val places = listOf("US" to "New York", "JP" to "Tokyo", "GB" to "London", "DE" to "Frankfurt", "FR" to "Paris", "NL" to "Amsterdam")
+                .mapIndexed { i, (code, city) -> Fox.Location(code, code, city, listOf(238, -1, 141, 96, 132, 118)[i]) }
+            scenario.onActivity {
+                val m = App.model(it)
+                m.closeUpdateSheet()
+                m.pretendFox(listOf(Fox.Account("1", "sara.k@example.com", "ready", true, false, 50_000_000_000, 34_100_000_000, reset)), places)
+                m.pretend(Health(), "IR", Traffic())
+                m.changePro(false)
+                m.pickWay(Ways.idOf(WayKind.Psiphon))
+                m.changePlace(WayKind.Psiphon, "GB")
+                it.show(Screen.Home)
+            }
+            shot("home")
+            // The exit's picker, from the dashboard.
+            compose.onAllNodesWithText(java.util.Locale("", "GB").getDisplayCountry(context.resources.configuration.locales[0])).onLast().performClick()
+            shot("home-exit", sheet = true)
+            // Choosing closes it.
+            compose.onAllNodesWithText(java.util.Locale("", "GB").getDisplayCountry(context.resources.configuration.locales[0])).onLast().performClick()
+            settle()
+            scenario.onActivity { App.model(it).changePro(true) }
+            settle()
+            VpnState.set(VpnState.Status.Starting)
+            VpnState.progress(R.string.progress_switch_relay, listOf("Psiphon", "WARP"), listOf(Hop(WayKind.Warp), Hop(WayKind.Psiphon, "GB")))
+            shot("home-connecting")
+            VpnState.session = VpnState.Session(LocalAccess(1, "a", "b"), LocalAccess(1, "a", "b"), mapOf(Ways.idOf(WayKind.Psiphon) to BoxConfig.WAY_TAG), listOf(Hop(WayKind.Warp), Hop(WayKind.Psiphon, "GB")), true)
+            VpnState.set(VpnState.Status.Running)
+            settle()
+            scenario.onActivity { App.model(it).pretend(Health(Health.State.Ok, 212, "198.51.100.40", "GB", "London", 51.5 to -0.1, 1L), "IR", Traffic(808_000, 22_500, 412_000_000, 18_300_000), BoxConfig.WAY_TAG) }
+            shot("home-connected")
+            VpnState.session = null
+            VpnState.set(VpnState.Status.Stopped)
+            settle()
+            val ok = listOf("YouTube", "Telegram", "Instagram", "ChatGPT", "Discord").map { SiteCheck(it, SiteCheck.State.Ok) }
+            fun good(mbps: Double, ping: Int, exit: String, udp: Boolean, vararg k: WayKind) = WayTry(k.map { Hop(it) }, WayTry.State.Ok, 2_000, ping, 12, mbps, exit, ok, udp, probes = 12)
+            fun bad(vararg k: WayKind) = WayTry(k.map { Hop(it) }, WayTry.State.Fail)
+            val tries = listOf(good(24.3, 88, "IR", true, WayKind.Warp), bad(WayKind.Psiphon), bad(WayKind.Tor), good(18.1, 120, "NL", false, WayKind.Warp, WayKind.Opera), good(6.4, 240, "DE", true, WayKind.Warp, WayKind.Psiphon), bad(WayKind.VeePN))
+            scenario.onActivity {
+                App.model(it).pretendTest(WayTest(false, 1, tries, System.currentTimeMillis() - 120_000, best = 0, confirmed = true))
+                it.show(Screen.Servers)
+            }
+            shot("servers")
+            compose.onAllNodesWithText("Psiphon").onFirst().performClick()
+            shot("servers-open")
+            compose.onAllNodesWithText(text(R.string.way_relay)).onFirst().performScrollTo().performClick()
+            shot("relay", sheet = true)
+            compose.onAllNodesWithText(text(R.string.way_relay_auto)).onLast().performClick()
+            settle()
+            scenario.onActivity { App.model(it).pickWay(Ways.CHAIN); it.show(Screen.Home) }
+            shot("home-chain")
+            scenario.onActivity { it.show(Screen.Servers) }
+            settle()
+            compose.onAllNodesWithText(text(R.string.test_title)).onFirst().performScrollTo().performClick()
+            settle()
+            compose.onAllNodesWithText(text(R.string.test_verdict)).onFirst().performScrollTo()
+            shot("test")
+            scenario.onActivity { App.model(it).changePro(false) }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w400dp-h840dp-xxhdpi")
+    fun waysEnglish() = shootWays("en")
+
+    @Test
+    @Config(qualifiers = "fa-w400dp-h840dp-xxhdpi")
+    fun waysPersian() = shootWays("fa")
+
+    @Test
+    @Config(qualifiers = "fa-w320dp-h640dp-xxhdpi")
+    fun waysOnANarrowPhone() = shootWays("narrow")
 
     @Test
     @Config(qualifiers = "en-w400dp-h840dp-xxhdpi")

@@ -195,6 +195,8 @@
 - برای سرورهایی که sing-box نمی‌تواند: [Xray-core](https://github.com/XTLS/Xray-core) (MPL-2.0).
 - برای WARP رایگان: [Aether](https://github.com/CluvexStudio/Aether) ساخته‌ی CluvexStudio (AGPL-3.0) همراه با [Psiphon](https://github.com/Psiphon-Labs/psiphon-tunnel-core) (GPL-3.0).
 - برای Firefox VPN: هسته‌ی [Arman VPN](https://github.com/armanlife/arman-vpn-client) ساخته‌ی armanlife (GPL-3.0).
+- برای Tor: برنامه‌های [Tor](https://gitlab.torproject.org/tpo/core/tor) و [lyrebird](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird) از پروژه‌ی Tor.
+- برای Opera، VeePN و VPN Gate: برنامه‌ی خود Bridge در پوشه‌ی `native/`، ساخته‌شده روی [gVisor](https://gvisor.dev) (Apache-2.0). این برنامه ساخته یا تأییدشده‌ی Opera، VeePN، پروژه‌ی VPN Gate یا پروژه‌ی Tor نیست.
 
 فهرست کامل (نقشه، QR، فونت‌ها و آیکون‌ها) در [README انگلیسی](README.md#third-party-software) هست.
 

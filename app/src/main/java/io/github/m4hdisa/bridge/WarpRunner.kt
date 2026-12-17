@@ -30,6 +30,7 @@ class WarpRunner(private val context: Context, private val log: File) {
     private val libs = context.applicationInfo.nativeLibraryDir
     private val aether = File(libs, "libaether.so")
     private val psiphonBin = File(libs, "libpsiphon.so")
+    private val hello = File(libs, "libhello.so")
     private val config get() = File(dir, "aether.toml").path
     private val processes = CopyOnWriteArraySet<Process>()
 
@@ -69,9 +70,27 @@ class WarpRunner(private val context: Context, private val log: File) {
 
     internal var network = Network()
 
-    private class Won(val method: Warp.Method, val port: Int, val process: Process, val psiphonPort: Int?, val gateway: String?)
+    private class Won(val method: Warp.Method, val port: Int, val process: Process, val psiphonPort: Int?, val gateway: String?, val style: Int, val relay: Process? = null)
 
     private class Lost(val method: Warp.Method, val reason: String)
+
+    /** The tunnel in use, and since when, for what it teaches about this network. */
+    @Volatile
+    private var live: Won? = null
+
+    @Volatile
+    private var onDied: () -> Unit = {}
+
+    /** The network the connection was made on, as a code that says nothing about it. */
+    private val networkCode by lazy { NetworkCode.of(context) }
+
+    /** Whether the tunnel is WARP alone on the phone's own line, the kind that can be moved to another way while connected. */
+    val movable get() = live != null && !withPsiphon
+
+    /** A tunnel that is still opening gives up when this says so, besides when the runner is stopped. */
+    private var halt: () -> Boolean = { false }
+
+    private fun methods(): List<Warp.Method> = Warp.Method.entries.filter { it != Warp.Method.H2_HIDDEN || hello.exists() }
 
     /**
      * Connects and returns the local SOCKS port sing-box should use. `progress` gets a string
@@ -91,21 +110,19 @@ class WarpRunner(private val context: Context, private val log: File) {
         // A name found clean over IPv6 may be one the firewall knows over IPv4: there its tunnel would win the race, then be cut.
         val overIpv6 = sni in names.ipv6 && hasIpv6()
         Warp.fullSpeedRegion(location)?.let { fast -> fullSpeed(fast, progress, sni)?.let { won -> return keep(won, onDied, sni, fullSpeed = true) } }
-        val methods = Warp.Method.entries
-        // The way and gateway that worked last time go first, alone and without a scan: that
-        // takes seconds. Only if they don't work any more is every way tried.
-        val last = lastWay()?.takeIf { !overIpv6 || it.first in Warp.IPV6_NAME_METHODS }
-        val won = last?.let { (method, gateway) ->
-            note("Free WARP: trying ${method.label} on $gateway, which worked last time")
+        // The way and gateway that worked last time on this network go first, alone and without a
+        // scan: that takes seconds. Only if they don't work any more is every way tried.
+        val last = knownWay()?.takeIf { !overIpv6 || it.method in Warp.IPV6_NAME_METHODS }
+        val won = last?.let { way ->
+            note("Free WARP: trying ${way.method.label}${way.gateway?.let { " on $it" } ?: ""}, which worked last time on this network")
             try {
-                race(listOf(method), psiphon, region, progress, sni, gateway, QUICK_MS)
+                race(listOf(way.method), psiphon, region, progress, sni, way.gateway, if (psiphon) QUICK_MS * 2 else QUICK_MS, style = way.style)
             } catch (e: WarpException) {
                 note("Free WARP: it doesn't work now; looking for another way")
-                File(dir, LAST_WAY_FILE).delete()
+                forgetWay()
                 null
             }
-        } ?: (if (overIpv6) ipv6First(psiphon, region, progress, sni) else null) ?: race(methods, psiphon, region, progress, sni)
-        won.gateway?.let { gateway -> runCatching { File(dir, LAST_WAY_FILE).writeText("${won.method.name} $gateway") } }
+        } ?: (if (overIpv6) ipv6First(psiphon, region, progress, sni) else null) ?: race(methods(), psiphon, region, progress, sni)
         val port = keep(won, onDied, sni)
         if (won.psiphonPort == null) return port
         progress(R.string.progress_psiphon)
@@ -143,24 +160,158 @@ class WarpRunner(private val context: Context, private val log: File) {
      * there before moving the tunnel to this line (see Warp.FULL_SPEED). Null where UDP is blocked
      * or Psiphon doesn't start: Bridge then connects with Fastest, as with Psiphon inside WARP.
      */
-    private fun fullSpeed(region: String, progress: (Int) -> Unit, sni: String): Won? {
+    private fun fullSpeed(region: String, progress: (Int) -> Unit, sni: String, limitMs: Long = HANDOFF_MS, standIn: Boolean = false): Won? {
         if (!psiphonBin.exists()) return null
         note("Free WARP: exit in $region at full speed. Only the HTTP/3 handshake goes through Psiphon in $region; then the tunnel moves to your own line")
         return try {
             // A saved gateway may be another method's, so HTTP/3 scans for its own.
-            race(listOf(Warp.Method.H3), false, null, progress, sni, timeoutMs = HANDOFF_MS, handoff = Warp.Handoff(psiphonBin.path, region), searching = R.string.progress_handoff)
+            race(listOf(Warp.Method.H3), false, null, progress, sni, timeoutMs = limitMs, handoff = Warp.Handoff(psiphonBin.path, region), searching = R.string.progress_handoff)
         } catch (e: WarpException) {
             checkCancelled()
+            if (standIn) {
+                note("Free WARP: no exit in $region at full speed within ${limitMs / 1000} s (${e.message})")
+                return null
+            }
             note("Free WARP: no exit in $region at full speed on this network now (${e.message}), so Bridge connects with Fastest (WARP alone) instead")
             progress(R.string.progress_fastest_instead)
             null
         }
     }
 
+    /**
+     * An exit in Germany at full speed in place of WARP alone, when that connects but carries nothing:
+     * its handshake goes through Psiphon, where the firewall doesn't see it. Null when it didn't come
+     * up within Warp.STAND_IN_MS. As on Windows (viaWarpChecked in src/main/core.ts).
+     */
+    fun standIn(progress: (Int) -> Unit, onDied: () -> Unit): Int? {
+        if (!available) return null
+        ensureAccount(progress)
+        val sni = names().current
+        this.sni = sni
+        return fullSpeed(Warp.FULL_SPEED_REGIONS[0], progress, sni, Warp.STAND_IN_MS, standIn = true)?.let { keep(it, onDied, sni, fullSpeed = true) }
+    }
+
+    /** Ends a tunnel that connected but carries nothing, so the next try starts clean. */
+    fun drop() {
+        live = null
+        stopProcesses()
+        exit = null
+    }
+
+    private val waysFile get() = File(dir, WAYS_FILE)
+
+    private fun knownWay(): Warp.Way? = networkCode?.let { code -> Warp.KnownWays.read(runCatching { waysFile.readText() }.getOrNull())[code] }
+
+    private fun saveWay(way: Warp.Way?): Unit = synchronized(NAMES_LOCK) {
+        val code = networkCode ?: return
+        runCatching { waysFile.writeText(Warp.KnownWays.with(runCatching { waysFile.readText() }.getOrNull(), code, way)) }
+    }
+
+    private fun forgetWay() = saveWay(null)
+
+    /** The connection has lasted a minute (Warp.WAY_PROVEN_MS): its way goes first next time on this network. */
+    fun proven() {
+        val w = live ?: return
+        if (!withPsiphon || w.psiphonPort != null) saveWay(Warp.Way(w.method, w.gateway, w.style))
+    }
+
+    /**
+     * Moves a live connection whose tunnel went silent to another way without taking the VPN down:
+     * two other ways at once, each on one of `ports` (local ports sing-box already knows), and the
+     * first that carries a real request takes over. Returns its port, or null when neither did. On
+     * Windows a spare tunnel is kept ready for this; on a phone that would cost battery and data.
+     */
+    fun move(ports: List<Int>): Int? {
+        val old = live ?: return null
+        val now = System.currentTimeMillis()
+        val others = synchronized(CUTS) {
+            CUTS.removeAll { now - it.second > Warp.DEATHS_WINDOW_MS }
+            methods().filter { it != old.method && (it != Warp.Method.H2_IPV6 || hasIpv6()) }
+                .sortedWith(compareBy<Warp.Method> { m -> CUTS.count { it.first == m } }.thenBy { MOVE_ORDER.indexOf(it) })
+        }.take(ports.size)
+        val sni = names().current
+        note("Free WARP: the tunnel went silent; trying ${others.joinToString(" and ") { it.label }} while the VPN stays on")
+        val won = try {
+            race(others, false, null, {}, sni, timeoutMs = MOVE_MS, ports = ports, fresh = true, check = { Net.pingThroughSocks(it, 8_000) })
+        } catch (e: WarpException) {
+            return null
+        }
+        this.sni = sni
+        stalled = false
+        keep(won, onDied, sni)
+        note("Free WARP: moved to ${won.method.label}; the VPN stayed on")
+        Thread {
+            // What is still on its way through the old tunnel gets a moment.
+            Thread.sleep(2_000)
+            end(old.process)
+        }.apply { isDaemon = true }.start()
+        return won.port
+    }
+
+    /** Plain WARP beside whatever else runs, for another tunnel to run inside (see Tunnels); `over` gives it up. */
+    fun openApart(over: () -> Boolean): Opened {
+        halt = over
+        dir.mkdirs()
+        ensureAccount {}
+        val won = race(listOf(Warp.Method.H3, Warp.Method.H2_HIDDEN, Warp.Method.H2).filter { it in methods() }, false, null, {}, names().current, timeoutMs = APART_MS, fresh = true)
+        return Opened(won.port, won.process) { stop() }
+    }
+
+    /**
+     * WARP inside the tunnel on `through`: nobody on this line reads its server name there, and only
+     * TCP is sure to pass, so it is HTTP/2, on up to three gateways. The account is made through the
+     * outer tunnel when there is none yet.
+     */
+    fun openInside(through: Int, over: () -> Boolean): Opened {
+        halt = over
+        dir.mkdirs()
+        if (!File(dir, Warp.IDENTITY_FILE).exists()) synchronized(ACCOUNT_LOCK) {
+            if (!File(dir, Warp.IDENTITY_FILE).exists()) {
+                note("Free WARP: creating a WARP account through the outer tunnel")
+                runToEnd(Warp.registerArgs(config, upstream = "socks5://127.0.0.1:$through"), 60_000)
+                if (!File(dir, Warp.IDENTITY_FILE).exists()) throw IOException("could not create a WARP account through the outer tunnel")
+            }
+        }
+        repeat(3) { i ->
+            try {
+                val won = race(listOf(Warp.Method.H2), false, null, {}, names().current, Warp.takeGateway(), INSIDE_MS, through = through, fresh = true)
+                return Opened(won.port, won.process) { stop() }
+            } catch (e: WarpException) {
+                if (i == 2) throw e
+            }
+        }
+        throw IOException("WARP did not connect")
+    }
+
+    /** Psiphon by itself, straight or through the tunnel on `through`, run by Aether. Open once a request gets through it. */
+    fun openPsiphon(region: String, through: Int?, inside: String?, over: () -> Boolean): Opened {
+        if (!psiphonBin.exists()) throw IOException("this build has no Psiphon")
+        halt = over
+        dir.mkdirs()
+        val port = Programs.freePort()
+        val process = launch(Warp.psiphonArgs(port, psiphonBin.path, File(dir, "${inside ?: "own"}-psiphon").path, region, through), "psiphon")
+        val deadline = System.currentTimeMillis() + PSIPHON_READY_MS
+        while (exitCode(process) == null && System.currentTimeMillis() < deadline && !over()) {
+            checkCancelled()
+            val country = runCatching { traceCountry(port) }.getOrNull()
+            if (country != null) {
+                exit = country
+                return Opened(port, process) { stop() }
+            }
+            Programs.pause(1_000) { over() || cancelled }
+        }
+        val ended = exitCode(process) != null
+        stop()
+        throw IOException(if (over()) "cancelled" else if (ended) "Psiphon could not start" else "Psiphon did not connect within ${PSIPHON_READY_MS / 1000} s")
+    }
+
     /** Keeps the winning tunnel, watches it, and returns the port sing-box should use (Psiphon's when it rides along). */
     private fun keep(won: Won, onDied: () -> Unit, sni: String, fullSpeed: Boolean = false): Int {
         winner = won.process
-        liveName = sni
+        live = won
+        this.onDied = onDied
+        // A hidden name isn't what the network sees, so it isn't shown as the one in use.
+        liveName = sni.takeIf { won.method.showsName }
         onNames?.invoke()
         withPsiphon = won.psiphonPort != null || fullSpeed
         Thread {
@@ -170,7 +321,7 @@ class WarpRunner(private val context: Context, private val log: File) {
                 onDied()
             }
         }.apply { isDaemon = true }.start()
-        note("Free WARP connected with ${won.method.label}${exit?.let { ", exit $it" } ?: ""}, server name $sni (local SOCKS ${won.port})")
+        note("Free WARP connected with ${won.method.label}${exit?.let { ", exit $it" } ?: ""}${if (won.method.showsName) ", server name $sni" else ""} (local SOCKS ${won.port})")
         return won.psiphonPort ?: won.port
     }
 
@@ -213,13 +364,17 @@ class WarpRunner(private val context: Context, private val log: File) {
      * tunnel would show the same name and be cut again.
      */
     fun lostTraffic(livedMs: Long) {
+        live?.let { w ->
+            synchronized(CUTS) { CUTS += w.method to System.currentTimeMillis() }
+            if (livedMs < Warp.CUT_WITHIN_MS) forgetWay()
+        }
         if (blamesName(livedMs)) sni?.let { switchName(it) }
     }
 
     /** Whether there is a clean name to try in place of the one that was just cut. */
     fun hasOtherName(livedMs: Long): Boolean = blamesName(livedMs) && names().clean().any { it != sni }
 
-    private fun blamesName(livedMs: Long): Boolean = Warp.blamesName(livedMs, withPsiphon, stalled)
+    private fun blamesName(livedMs: Long): Boolean = live?.method?.showsName != false && Warp.blamesName(livedMs, withPsiphon, stalled)
 
     /** Gets the day's list of server names if the kept one is older (see SniList); `get` fetches a page. True when it is up to date. */
     fun refreshNames(quiet: Boolean = false, get: (String) -> Page): Boolean {
@@ -261,22 +416,24 @@ class WarpRunner(private val context: Context, private val log: File) {
      * along. Those are kept for Free WARP (Warp.Names.found), also when stopped halfway. Runs on
      * the phone's own network; stop() ends it, and so does a finder started later, so only one runs.
      * With `more`, a scan the user asked for, only names that weren't known to be clean count
-     * towards the end, so it always looks for new ones.
+     * towards the end, so it always looks for new ones. In the `background`, beside a connection in
+     * use, it opens fewer tunnels at once and gives up after a few names without any: then the
+     * network cuts them all, and more tries would only load the line.
      */
-    fun findNames(more: Boolean = false, progress: (Progress) -> Unit = {}): Found {
+    fun findNames(more: Boolean = false, background: Boolean = false, progress: (Progress) -> Unit = {}): Found {
         if (!available) return Found(0, null)
         synchronized(FINDER_LOCK) {
             finder?.takeIf { it !== this }?.stop()
             finder = this
         }
         try {
-            return searchNames(more, progress)
+            return searchNames(more, background, progress)
         } finally {
             synchronized(FINDER_LOCK) { if (finder === this) finder = null }
         }
     }
 
-    private fun searchNames(more: Boolean, progress: (Progress) -> Unit): Found {
+    private fun searchNames(more: Boolean, background: Boolean, progress: (Progress) -> Unit): Found {
         dir.mkdirs()
         ensureAccount {}
         refreshNames { Net.direct(it, LIST_MS) }
@@ -298,7 +455,8 @@ class WarpRunner(private val context: Context, private val log: File) {
         val passedCount = java.util.concurrent.atomic.AtomicInteger()
         val until = System.currentTimeMillis() + Warp.FINDER_MAX_MS
         val fresh = { synchronized(works) { works.count { it.first !in known } } }
-        val enough = { fresh() >= Warp.FINDER_ENOUGH || System.currentTimeMillis() > until }
+        val hopeless = { background && works.isEmpty() && tested.size >= Warp.HOPELESS_AFTER }
+        val enough = { fresh() >= Warp.FINDER_ENOUGH || System.currentTimeMillis() > until || hopeless() }
         // A name is done once the TLS check dropped it or its tunnel had its answer.
         val done = java.util.concurrent.atomic.AtomicInteger()
         val told = { progress(Progress(done.get(), names.size, fresh())) }
@@ -306,7 +464,7 @@ class WarpRunner(private val context: Context, private val log: File) {
         val http3Over = java.util.concurrent.atomic.AtomicBoolean()
         val http3 = java.util.concurrent.atomic.AtomicReference<Boolean?>()
         val http3Check = Thread { http3.set(http3Works { http3Over.get() }) }.apply { isDaemon = true; start() }
-        val screeners = List(Warp.SCREEN_PARALLEL) {
+        val screeners = List(if (background) Warp.BACKGROUND_SCREEN else Warp.SCREEN_PARALLEL) {
             Thread {
                 while (!cancelled && !enough()) {
                     val i = next.getAndIncrement()
@@ -324,7 +482,7 @@ class WarpRunner(private val context: Context, private val log: File) {
                 }
             }.apply { isDaemon = true; start() }
         }
-        val workers = List(Warp.FINDER_PARALLEL) {
+        val workers = List(if (background) Warp.BACKGROUND_PARALLEL else Warp.FINDER_PARALLEL) {
             Thread {
                 while (!cancelled && !enough()) {
                     val (name, open) = passed.poll(300, TimeUnit.MILLISECONDS)
@@ -444,7 +602,7 @@ class WarpRunner(private val context: Context, private val log: File) {
         val port = freePort()
         val ready = LinkedBlockingQueue<Boolean>()
         val started = System.currentTimeMillis()
-        val process = launch(Warp.args(way, port, config, sni = name), tag) { _, text ->
+        val process = launch(Warp.args(way, port, config, sni = name), tag, quiet = true) { _, text ->
             if (Warp.ready(text, port)) ready.offer(true) else if (Warp.NO_IPV6.containsMatchIn(text)) ready.offer(false)
         }
         while (!cancelled && !over() && System.currentTimeMillis() - started < limitMs) {
@@ -536,10 +694,11 @@ class WarpRunner(private val context: Context, private val log: File) {
     /** Stops every Aether this runner started (each stops its own Psiphon). */
     fun stop() {
         cancelled = true
+        live = null
         stopProcesses()
     }
 
-    /** Ends the Aethers without cancelling: a lost race does this and the next one still runs. */
+    /** Ends the Aethers without cancelling. */
     private fun stopProcesses() {
         if (winner != null) {
             liveName = null
@@ -568,14 +727,6 @@ class WarpRunner(private val context: Context, private val log: File) {
         } finally {
             own.deleteRecursively()
         }
-    }
-
-    /** The method and gateway that worked last time, if they are still a WARP method and gateway. */
-    private fun lastWay(): Pair<Warp.Method, String>? {
-        val parts = runCatching { File(dir, LAST_WAY_FILE).readText().trim().split(' ') }.getOrNull() ?: return null
-        val method = Warp.Method.entries.firstOrNull { it.name == parts.getOrNull(0) } ?: return null
-        val gateway = parts.getOrNull(1)?.takeIf { Warp.isGateway(it) } ?: return null
-        return method to gateway
     }
 
     /** Makes the WARP account ahead of time, when Free WARP is chosen, so connecting needn't wait for it. */
@@ -632,7 +783,11 @@ class WarpRunner(private val context: Context, private val log: File) {
         return false
     }
 
-    /** Runs the methods at once, each on its own port. The first that works wins. */
+    /**
+     * Runs the methods at once, each on its own port (from `ports`, when sing-box already knows them).
+     * The first that works wins, and with `check` only if that says so of its port. `through` puts
+     * the whole tunnel in another one; `fresh` is a tunnel beside others, which finds its own gateway.
+     */
     private fun race(
         methods: List<Warp.Method>,
         psiphon: Boolean,
@@ -643,75 +798,168 @@ class WarpRunner(private val context: Context, private val log: File) {
         timeoutMs: Long = ATTEMPT_MS,
         handoff: Warp.Handoff? = null,
         searching: Int = R.string.progress_warp_search,
+        style: Int = 0,
+        ports: List<Int>? = null,
+        through: Int? = null,
+        fresh: Boolean = false,
+        check: ((Int) -> Boolean)? = null,
     ): Won {
         val results = LinkedBlockingQueue<Any>()
-        if (peer == null) note("Free WARP: looking for a way through (${methods.joinToString { it.label }})")
+        val over = java.util.concurrent.atomic.AtomicBoolean()
+        val mine = CopyOnWriteArraySet<Process>()
+        if (peer == null && !fresh) note("Free WARP: looking for a way through (${methods.joinToString { it.label }})")
         progress(if (peer != null) R.string.progress_starting else searching)
-        for (method in methods) {
-            val port = freePort()
-            val psiphonPort = if (psiphon) freePort() else null
-            val args = Warp.args(method, port, config, psiphonPort?.let { Warp.Psiphon(psiphonBin.path, it, region) }, peer, sni, handoff)
-            var won = false
-            var gateway: String? = null
-            val stalls = ArrayDeque<Long>()
-            val process = launch(args, "warp ${method.name.lowercase()}") { process, text ->
-                if (won) {
-                    if (exit == null) exit = Warp.exitCountry(text)
-                    // The tunnel keeps losing its traffic: what Iran's firewall does to a name it has learned.
-                    if (Warp.STALLED.containsMatchIn(text)) {
-                        stalled = true
-                        val now = System.currentTimeMillis()
-                        while (stalls.isNotEmpty() && now - stalls.first() >= Warp.STALL_WINDOW_MS) stalls.removeFirst()
-                        stalls.addLast(now)
-                        if (stalls.size >= Warp.STALLS_TO_SWITCH) {
-                            stalls.clear()
-                            switchName(sni)
-                        }
-                    }
-                    return@launch
-                }
-                Warp.exitCountry(text)?.let { exit = it }
-                // The gateway, to try first next time.
-                if (gateway == null) gateway = Warp.gateway(text)
-                if (Warp.NO_IPV6.containsMatchIn(text)) {
-                    process.destroy()
-                    results.offer(Lost(method, "this network has no IPv6"))
-                } else if (Warp.ready(text, port)) {
-                    won = true
-                    results.offer(Won(method, port, process, psiphonPort, gateway ?: peer))
-                }
-            }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        methods.forEachIndexed { i, method ->
             Thread {
-                runCatching { process.waitFor() }
-                if (!won) results.offer(Lost(method, "stopped"))
+                var reason = "didn't connect"
+                // On a gateway of its own, then on another, and what time is left on the ones Aether's scan
+                // finds. A hidden name is tried the other way round on the second.
+                val tries = if (peer == null && through == null && method.takesGateway) listOf(Warp.takeGateway() to style, Warp.takeGateway() to 1 - style, null to style) else listOf(peer to style)
+                for ((gateway, hidden) in tries) {
+                    val left = deadline - System.currentTimeMillis()
+                    if (over.get() || cancelled || left <= 0) break
+                    val limit = if (tries.size > 1 && gateway != null) minOf(left, Warp.OWN_GATEWAY_MS) else left
+                    val one = try {
+                        attempt(method, psiphon, region, sni, gateway, limit, handoff, hidden, ports?.get(i), through, fresh, mine) { over.get() }
+                    } catch (e: IOException) {
+                        Lost(method, e.message ?: "stopped")
+                    }
+                    if (one is Won) {
+                        if (check == null || check(one.port)) {
+                            results.offer(one)
+                            return@Thread
+                        }
+                        end(one.process)
+                        reason = "connected, but nothing came through"
+                    } else {
+                        reason = (one as Lost).reason
+                    }
+                }
+                results.offer(Lost(method, reason))
             }.apply { isDaemon = true }.start()
         }
         var pending = methods.size
-        val deadline = System.currentTimeMillis() + timeoutMs
         val reasons = mutableListOf<String>()
-        while (System.currentTimeMillis() < deadline) {
-            checkCancelled()
-            when (val r = results.poll(500, TimeUnit.MILLISECONDS)) {
-                is Won -> {
-                    for (p in processes) if (p !== r.process) p.destroy()
-                    processes.retainAll(setOf(r.process))
-                    return r
-                }
-                is Lost -> {
-                    pending--
-                    reasons += "${r.method.label}: ${r.reason}"
-                    note("Free WARP: ${r.method.label} ${r.reason}")
-                    if (pending == 0) break
+        try {
+            while (pending > 0 && System.currentTimeMillis() < deadline + 2_000) {
+                checkCancelled()
+                if (halt()) throw IOException("cancelled")
+                when (val r = results.poll(250, TimeUnit.MILLISECONDS)) {
+                    is Won -> {
+                        over.set(true)
+                        for (p in mine) if (p !== r.process && p !== r.relay) end(p)
+                        mine.clear()
+                        return r
+                    }
+                    is Lost -> {
+                        pending--
+                        reasons += "${r.method.label}: ${r.reason}"
+                        note("Free WARP: ${r.method.label} ${r.reason}")
+                    }
                 }
             }
+        } finally {
+            // Only this race's Aethers end: clearing a cancel here once let a cancelled connect start the next race.
+            over.set(true)
+            for (p in mine) end(p)
         }
-        // Only this race's Aethers end: clearing a cancel here once let a cancelled connect start the next race.
-        stopProcesses()
         throw WarpException(R.string.warp_no_way, "Free WARP could not connect on this network. ${reasons.joinToString("; ")}")
     }
 
-    /** Starts Aether with its output in the log; `onLine` sees each message. */
-    private fun launch(args: List<String>, tag: String, onLine: (Process, String) -> Unit = { _, _ -> }): Process {
+    /** One Aether on one gateway: Won once it serves, or Lost with why. Its programs are in `mine`, for the race to end. */
+    private fun attempt(
+        method: Warp.Method,
+        psiphon: Boolean,
+        region: String?,
+        sni: String,
+        peer: String?,
+        limitMs: Long,
+        handoff: Warp.Handoff?,
+        style: Int,
+        fixedPort: Int?,
+        through: Int?,
+        fresh: Boolean,
+        mine: MutableSet<Process>,
+        over: () -> Boolean,
+    ): Any {
+        val relay = if (method == Warp.Method.H2_HIDDEN) startRelay(style).also { mine += it.second } else null
+        val port = fixedPort ?: freePort()
+        val psiphonPort = if (psiphon) freePort() else null
+        val args = Warp.args(method, port, config, psiphonPort?.let { Warp.Psiphon(psiphonBin.path, it, region) }, peer, sni, handoff, relay?.first ?: through, fresh)
+        val said = LinkedBlockingQueue<String>()
+        var won = false
+        var gateway: String? = null
+        val stalls = ArrayDeque<Long>()
+        val process = launch(args, "warp ${method.name.lowercase()}", quiet = fresh && through != null) { _, text ->
+            if (won) {
+                if (exit == null) exit = Warp.exitCountry(text)
+                // The tunnel keeps losing its traffic: what Iran's firewall does to a name it has learned.
+                if (Warp.STALLED.containsMatchIn(text)) {
+                    stalled = true
+                    val now = System.currentTimeMillis()
+                    while (stalls.isNotEmpty() && now - stalls.first() >= Warp.STALL_WINDOW_MS) stalls.removeFirst()
+                    stalls.addLast(now)
+                    if (stalls.size >= Warp.STALLS_TO_SWITCH) {
+                        stalls.clear()
+                        if (method.showsName && through == null) switchName(sni)
+                    }
+                }
+                return@launch
+            }
+            Warp.exitCountry(text)?.let { exit = it }
+            // The gateway, to try first next time.
+            if (gateway == null) gateway = Warp.gateway(text)
+            if (Warp.NO_IPV6.containsMatchIn(text)) {
+                said.offer("this network has no IPv6")
+            } else if (Warp.ready(text, port)) {
+                won = true
+                said.offer("")
+            }
+        }
+        mine += process
+        relay?.let { (_, program) ->
+            // The relay ends with its tunnel.
+            Thread {
+                runCatching { process.waitFor() }
+                end(program)
+            }.apply { isDaemon = true }.start()
+        }
+        val until = System.currentTimeMillis() + limitMs
+        while (true) {
+            val text = said.poll(200, TimeUnit.MILLISECONDS)
+            if (text == "") return Won(method, port, process, psiphonPort, gateway ?: peer, style, relay?.second)
+            val reason = text ?: when {
+                over() || cancelled -> "stopped"
+                exitCode(process) != null -> "stopped"
+                System.currentTimeMillis() >= until -> "didn't connect in time"
+                else -> null
+            } ?: continue
+            end(process)
+            // The next try may want the same port.
+            Programs.pause(1_000) { exitCode(process) != null }
+            return Lost(method, reason)
+        }
+    }
+
+    /** Starts the relay that hides the server name (libhello.so, one of two ways by `style`): its port and program. */
+    private fun startRelay(style: Int): Pair<Int, Process> {
+        val port = freePort()
+        checkCancelled()
+        val p = ProcessBuilder(hello.path, "relay", "$port", "$style").directory(dir).redirectErrorStream(true).start()
+        processes += p
+        val ready = LinkedBlockingQueue<Boolean>()
+        Thread {
+            runCatching { p.inputStream.bufferedReader().useLines { lines -> lines.forEach { if (it.trim() == "ready") ready.offer(true) } } }
+            ready.offer(false)
+        }.apply { isDaemon = true }.start()
+        if (ready.poll(5, TimeUnit.SECONDS) == true) return port to p
+        end(p)
+        throw IOException("the relay that hides the name did not start")
+    }
+
+    /** Starts Aether with its output in the log, unless `quiet`; `onLine` sees each message. */
+    private fun launch(args: List<String>, tag: String, quiet: Boolean = false, onLine: (Process, String) -> Unit = { _, _ -> }): Process {
         val builder = ProcessBuilder(listOf(aether.path) + network.args(args)).directory(dir).redirectErrorStream(true)
         builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
         // No new Aether after a cancel, even one that was starting just as it came.
@@ -730,7 +978,7 @@ class WarpRunner(private val context: Context, private val log: File) {
                     lines.forEach { line ->
                         if (line.isBlank()) return@forEach
                         val text = Warp.message(line)
-                        append("[$tag] $text")
+                        if (!quiet) append("[$tag] $text")
                         onLine(process, text)
                     }
                 }
@@ -790,7 +1038,13 @@ class WarpRunner(private val context: Context, private val log: File) {
 
     companion object {
         private const val TAG = "Bridge"
-        private const val LAST_WAY_FILE = "bridge-warp-last"
+        private const val WAYS_FILE = "bridge-warp-ways.json"
+
+        /** The ways that were cut while connected, and when: the next move leaves them for last. */
+        private val CUTS = mutableListOf<Pair<Warp.Method, Long>>()
+
+        /** Which ways a silent tunnel moves to first. */
+        private val MOVE_ORDER = listOf(Warp.Method.H3, Warp.Method.H2_HIDDEN, Warp.Method.H2, Warp.Method.H2_FRAGMENT, Warp.Method.H2_IPV6)
         private const val NAMES_FILE = "bridge-warp-names.json"
         private val NAMES_LOCK = Any()
         private val FINDER_LOCK = Any()
@@ -811,7 +1065,12 @@ class WarpRunner(private val context: Context, private val log: File) {
 
         /** How long each address of the SNI list gets; many networks in Iran never answer for GitHub. */
         private const val LIST_MS = 8_000
-        private const val QUICK_MS = 20_000L
+        private const val QUICK_MS = 10_000L
+
+        /** How long two other ways get while the VPN stays on, a tunnel beside others, and one inside another. */
+        private const val MOVE_MS = 25_000L
+        private const val APART_MS = 40_000L
+        private const val INSIDE_MS = 30_000L
 
         /** As long as the finder gives a name's tunnel to connect. */
         private const val IPV6_FIRST_MS = Warp.FINDER_NAME_MS

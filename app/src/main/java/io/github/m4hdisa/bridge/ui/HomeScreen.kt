@@ -1,11 +1,7 @@
 package io.github.m4hdisa.bridge.ui
 
 import android.text.format.Formatter
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -27,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -68,6 +65,7 @@ import io.github.m4hdisa.bridge.Server
 import io.github.m4hdisa.bridge.Traffic
 import io.github.m4hdisa.bridge.VpnState
 import io.github.m4hdisa.bridge.Warp
+import io.github.m4hdisa.bridge.Ways
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -79,8 +77,9 @@ import java.util.Locale
 @Composable
 fun HomeScreen(model: AppModel, onConnect: () -> Unit, onOpenServers: () -> Unit, onAdd: () -> Unit) {
     val status = model.status
-    // Free WARP and Firefox VPN need no config of the user's own.
-    val canConnect = model.warpSelected || model.foxSelected || model.servers.isNotEmpty()
+    // The free ways need no config of the user's own.
+    val canConnect = model.waySelected || model.servers.isNotEmpty()
+    var pick by remember { androidx.compose.runtime.mutableStateOf<WayPick?>(null) }
     val keyState = when (status) {
         VpnState.Status.Running -> KeyState.On
         VpnState.Status.Stopped -> KeyState.Off
@@ -88,7 +87,7 @@ fun HomeScreen(model: AppModel, onConnect: () -> Unit, onOpenServers: () -> Unit
     }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         // The map gives way first on a short phone, so the key and the numbers keep their room.
-        val mapHeight = (maxHeight - 48.dp - 170.dp - 118.dp - 72.dp - 34.dp).coerceIn(0.dp, 128.dp).let { if (it < 48.dp) 0.dp else it }
+        val mapHeight = (maxHeight - 48.dp - 170.dp - 118.dp - (if (model.waySelected) 128.dp else 72.dp) - 34.dp).coerceIn(0.dp, 128.dp).let { if (it < 48.dp) 0.dp else it }
         Column(Modifier.fillMaxSize()) {
             AppHeader("Bridge", { LogoTile() }) {
                 HeaderAction(Icons.Plus, stringResource(R.string.add_servers), onAdd)
@@ -116,21 +115,19 @@ fun HomeScreen(model: AppModel, onConnect: () -> Unit, onOpenServers: () -> Unit
             }
             ConnectionCard(model, canConnect, mapHeight)
             Spacer(Modifier.height(10.dp))
-            ServerBox(model, onOpenServers)
+            ServerBox(model, onOpenServers) { pick = it }
             Spacer(Modifier.height(10.dp))
         }
     }
+    WaySheet(model, pick) { pick = it }
 }
 
-/** When connected, a blue light comes down from the top of the screen, moves slowly and fades out towards the middle. */
+/** When connected, a blue light comes down from the top of the screen and fades out towards the middle. It stands still once it is there: moving it kept the phone drawing all the time. As on Windows. */
 @Composable
 fun ConnectedLight(on: Boolean, modifier: Modifier = Modifier) {
     val alpha by animateFloatAsState(if (on) 1f else 0f, tween(700), label = "light")
     val rise by animateFloatAsState(if (on) 0f else -0.45f, tween(1100), label = "rise")
     if (alpha == 0f) return
-    val moving = rememberInfiniteTransition(label = "light")
-    val a by moving.animateFloat(-1f, 1f, infiniteRepeatable(tween(8_000), RepeatMode.Reverse), label = "a")
-    val b by moving.animateFloat(1f, -1f, infiniteRepeatable(tween(11_000), RepeatMode.Reverse), label = "b")
     Canvas(
         modifier
             .fillMaxWidth()
@@ -143,8 +140,8 @@ fun ConnectedLight(on: Boolean, modifier: Modifier = Modifier) {
     ) {
         val w = size.width
         val h = size.height
-        val first = Offset(w * (0.32f + 0.16f * a), h * 0.04f)
-        val second = Offset(w * (0.70f + 0.16f * b), -h * 0.02f)
+        val first = Offset(w * 0.24f, h * 0.04f)
+        val second = Offset(w * 0.78f, -h * 0.02f)
         drawRect(Brush.radialGradient(listOf(Bridge.primary.copy(alpha = 0.95f), Color.Transparent), first, w * 1.05f))
         drawRect(Brush.radialGradient(listOf(Bridge.brand.copy(alpha = 0.6f), Color.Transparent), second, w * 0.8f))
         drawRect(Brush.verticalGradient(0f to Color.Black, 0.25f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
@@ -221,8 +218,9 @@ private fun ConnectionCard(model: AppModel, canConnect: Boolean, mapHeight: Dp) 
                     Lead { Icon(Icons.LoaderCircle, null, Modifier.size(20.dp), tint = Bridge.brand) }
                     TitleAndLine(
                         stringResource(if (status == VpnState.Status.Starting) R.string.status_starting else R.string.status_stopping),
-                        stringResource(model.progress ?: R.string.status_starting_hint),
+                        stringResource(model.progress ?: R.string.status_starting_hint, *model.progressArgs.toTypedArray()),
                         Modifier.weight(1f),
+                        lines = 2,
                     )
                 }
                 health.state == Health.State.Failed -> {
@@ -286,7 +284,7 @@ private fun androidx.compose.foundation.layout.RowScope.ExitDetails(model: AppMo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Checked every second: live while the answers keep coming.
                 if (health.checkedAt > 0) {
-                    StatusDot(Bridge.success, Modifier.size(6.dp), pulse = true)
+                    StatusDot(Bridge.success, Modifier.size(6.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.health_live), style = MaterialTheme.typography.labelSmall, color = Bridge.mutedForeground, maxLines = 1)
                     Spacer(Modifier.width(6.dp))
@@ -329,18 +327,20 @@ private fun Meter(icon: ImageVector, label: String, value: String, live: Boolean
 
 /** The chosen server, and the way to change it. */
 @Composable
-private fun ServerBox(model: AppModel, onOpen: () -> Unit) {
+private fun ServerBox(model: AppModel, onOpen: () -> Unit, onPick: (WayPick) -> Unit) {
     val server = model.servers.firstOrNull { it.id == model.selected }
     val auto = model.autoSelected
     val warp = model.warpSelected
     val fox = model.foxSelected
-    val shown = server ?: if (!warp && !fox && !auto) model.servers.firstOrNull() else null
+    val way = model.waySelected && !warp && !fox
+    val shown = server ?: if (!model.waySelected && !auto) model.servers.firstOrNull() else null
     BridgeCard(padding = PaddingValues(0.dp), onClick = onOpen) {
         Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Lead {
                 when {
                     warp -> WarpMark(warpShownCode(model), Bridge.card)
                     fox -> FoxMark()
+                    way -> Ways.kindOf(model.selected)?.let { WayMark(it, 24.dp) } ?: Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand)
                     auto -> Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand)
                     shown != null -> ServerFlag(shown)
                     else -> Icon(Icons.Globe, null, Modifier.size(20.dp), tint = Bridge.mutedForeground)
@@ -348,6 +348,7 @@ private fun ServerBox(model: AppModel, onOpen: () -> Unit) {
             }
             when {
                 fox -> TitleAndLine(stringResource(R.string.fox_name), foxLine(model), Modifier.weight(1f))
+                way -> TitleAndLine(wayTitle(model), wayLine(model), Modifier.weight(1f))
                 warp -> TitleAndLine(
                     stringResource(R.string.warp_name),
                     warpLocationName(model.warpLocation).let {
@@ -372,8 +373,30 @@ private fun ServerBox(model: AppModel, onOpen: () -> Unit) {
                 else -> TitleAndLine(stringResource(R.string.empty_title), stringResource(R.string.tap_to_add), Modifier.weight(1f))
             }
             Spacer(Modifier.width(6.dp))
+            if (model.waySelected) ProSwitch(model)
             DirectionalIcon(Icons.ChevronRight, null, Modifier.size(22.dp))
         }
+        if (model.waySelected) {
+            HorizontalDivider(color = Bridge.border)
+            ConnectionPath(model, onPick)
+        }
+    }
+}
+
+/** Pro: the path shows its relay too, and each part can be chosen. */
+@Composable
+private fun ProSwitch(model: AppModel) {
+    Box(
+        Modifier.heightIn(min = 48.dp).clip(CircleShape).toggleable(model.pro, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = { model.changePro(it) }),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(R.string.way_pro),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (model.pro) Bridge.brand else Bridge.mutedForeground,
+            maxLines = 1,
+            modifier = Modifier.clip(CircleShape).background(if (model.pro) TileOn else Color.Transparent).border(1.dp, if (model.pro) Bridge.brand.copy(alpha = 0.5f) else Bridge.input, CircleShape).padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -393,7 +416,6 @@ private fun sourceLine(model: AppModel, server: Server): String {
 fun WorldMap(home: String?, exitCountry: String?, exitAt: Pair<Double, Double>?, modifier: Modifier = Modifier, height: Dp? = null) {
     val from = home?.let { WorldData.PLACES[it] }
     val to = exitAt ?: exitCountry?.let { WorldData.PLACES[it] }
-    val pulse by rememberInfiniteTransition(label = "map").animateFloat(0f, 1f, infiniteRepeatable(tween(1600), RepeatMode.Restart), label = "pulse")
     val cols = WorldData.COLS.toFloat()
     val rows = WorldData.LAND.size.toFloat()
     val land = Bridge.mutedForeground.copy(alpha = 0.28f)
@@ -480,7 +502,7 @@ fun WorldMap(home: String?, exitCountry: String?, exitAt: Pair<Double, Double>?,
                 drawCircle(hole, cell * 0.35f, it)
             }
             b?.let {
-                drawCircle(exitColor.copy(alpha = (1 - pulse) * 0.5f), cell * (0.8f + pulse * 2.2f), it)
+                drawCircle(exitColor.copy(alpha = 0.28f), cell * 1.7f, it)
                 drawCircle(exitColor, cell * 0.8f, it)
             }
         }

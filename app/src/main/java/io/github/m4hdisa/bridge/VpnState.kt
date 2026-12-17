@@ -7,9 +7,14 @@ import android.os.Looper
 object VpnState {
     enum class Status { Stopped, Starting, Running, Stopping }
 
-    /** How to reach the running sing-box, and which outbound tag each server id has in its config. */
-    class Session(val clash: LocalAccess, val proxy: LocalAccess, val tags: Map<String, String>) {
-        fun idOf(tag: String): String? = if (tag == AUTO) AUTO else tags.entries.firstOrNull { it.value == tag }?.key
+    /**
+     * How to reach the running sing-box, and which outbound tag each server id has in its config.
+     * Through a free way, `hops` are the tunnels really opened (outer first), `relayed` says the
+     * outer one only carries the other there, `failed` are the relays that didn't answer before it
+     * (null is the phone's own line), and `note` is something the dashboard should say about it.
+     */
+    class Session(val clash: LocalAccess, val proxy: LocalAccess, val tags: Map<String, String>, val hops: List<Hop> = emptyList(), val relayed: Boolean = false, val failed: List<Ways.Past> = emptyList(), val note: Int? = null) {
+        fun idOf(tag: String): String? = if (tag == AUTO) AUTO else tags.entries.firstOrNull { it.value == tag }?.key ?: tags.entries.firstOrNull { BoxConfig.isWarpTag(tag) && BoxConfig.isWarpTag(it.value) }?.key
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -31,9 +36,20 @@ object VpnState {
     var progress: Int? = null
         private set
 
-    fun progress(res: Int?) {
+    /** What fills in `progress`, and the path being tried, when it is a free way. */
+    @Volatile
+    var progressArgs: List<String> = emptyList()
+        private set
+
+    @Volatile
+    var trying: List<Hop>? = null
+        private set
+
+    fun progress(res: Int?, args: List<String> = emptyList(), hops: List<Hop>? = null) {
         main.post {
             progress = res
+            progressArgs = args
+            if (hops != null) trying = hops
             listeners.toList().forEach { it() }
         }
     }
@@ -50,7 +66,11 @@ object VpnState {
         main.post {
             this.status = status
             this.error = error
-            if (status != Status.Starting) progress = null
+            if (status != Status.Starting) {
+                progress = null
+                progressArgs = emptyList()
+                trying = null
+            }
             listeners.toList().forEach { it() }
         }
     }

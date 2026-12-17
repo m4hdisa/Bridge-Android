@@ -51,7 +51,103 @@ object Net {
      * a poisoned DNS here can't spoil it. Never plain http: Android refuses that to anything but the
      * phone itself (network_security_config.xml), which once made the SNI finder fail every name.
      */
-    fun pingThroughSocks(port: Int, timeoutMs: Int = 5_000, host: String = "www.google.com", path: String = "/generate_204"): Boolean = try {
+    fun pingThroughSocks(port: Int, timeoutMs: Int = 5_000, host: String = "www.google.com", path: String = "/generate_204"): Boolean = askThroughSocks(port, host, path, timeoutMs) == 204
+
+    /** The status `host` answers with through a local SOCKS5 port with no password, or null when nothing came within about `timeoutMs` or its certificate isn't its own. */
+    fun askThroughSocks(port: Int, host: String, path: String, timeoutMs: Int = 5_000): Int? = overSocks(port, host, timeoutMs) { s, left ->
+        s.outputStream.write("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) Bridge\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray())
+        s.outputStream.flush()
+        left()
+        Regex("^HTTP/1\\.[01] (\\d{3})").find(readLine(s.inputStream))?.groupValues?.get(1)?.toInt()
+    }
+
+    /** How long each of `count` requests takes over one connection through this port; empty when none came back. */
+    fun pingsThroughSocks(port: Int, count: Int, timeoutMs: Int): List<Int> {
+        val took = mutableListOf<Int>()
+        overSocks(port, "www.gstatic.com", timeoutMs) { s, left ->
+            // The first one also warms the connection up.
+            for (i in 0..count) {
+                val began = System.nanoTime()
+                s.outputStream.write("GET /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nUser-Agent: Bridge\r\n\r\n".toByteArray())
+                s.outputStream.flush()
+                left()
+                if (!readLine(s.inputStream).contains(" 204")) break
+                while (readLine(s.inputStream).isNotEmpty()) Unit
+                if (i > 0) took += ((System.nanoTime() - began) / 1_000_000).toInt().coerceAtLeast(1)
+            }
+        }
+        return took
+    }
+
+    /** The country Cloudflare sees a request through this port come from. */
+    fun countryThroughSocks(port: Int, timeoutMs: Int = 8_000): String? = overSocks(port, "www.cloudflare.com", timeoutMs) { s, left ->
+        s.outputStream.write("GET /cdn-cgi/trace HTTP/1.1\r\nHost: www.cloudflare.com\r\nUser-Agent: Bridge\r\nConnection: close\r\n\r\n".toByteArray())
+        s.outputStream.flush()
+        left()
+        Regex("(?m)^loc=([A-Z]{2})$").find(readLimited(s.inputStream).replace("\r", ""))?.groupValues?.get(1)
+    }
+
+    /** Download speed through this port in Mbps: at most `bytes`, for at most `forMs`. Null when nothing came. */
+    fun speedThroughSocks(port: Int, bytes: Int, forMs: Int): Double? = overSocks(port, "speed.cloudflare.com", forMs + 8_000) { s, _ ->
+        s.outputStream.write("GET /__down?bytes=$bytes HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Mozilla/5.0 Bridge\r\nConnection: close\r\n\r\n".toByteArray())
+        s.outputStream.flush()
+        val input = s.inputStream
+        if (!readLine(input).contains(" 200")) return@overSocks null
+        while (readLine(input).isNotEmpty()) Unit
+        val buffer = ByteArray(32 * 1024)
+        val began = System.nanoTime()
+        var got = 0L
+        while ((System.nanoTime() - began) / 1_000_000 < forMs) {
+            val n = runCatching { input.read(buffer) }.getOrDefault(-1)
+            if (n < 0) break
+            got += n
+        }
+        val seconds = (System.nanoTime() - began) / 1e9
+        if (got == 0L || seconds <= 0) null else Math.round(got * 8 / seconds / 100_000) / 10.0
+    }
+
+    /** Opens a UDP association on a local SOCKS5 port and hands over where its datagrams go; null when the port says it takes none, or nothing. */
+    private fun <T> associate(port: Int, timeoutMs: Int, then: (code: Int, to: Int) -> T): T? = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
+            s.soTimeout = timeoutMs
+            s.outputStream.write(byteArrayOf(5, 1, 0))
+            val input = java.io.DataInputStream(s.inputStream)
+            if (input.readUnsignedByte() != 5 || input.readUnsignedByte() != 0) throw IOException("SOCKS: no way in")
+            s.outputStream.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0))
+            input.readUnsignedByte()
+            val code = input.readUnsignedByte()
+            if (code != 0) return then(code, 0)
+            input.readUnsignedByte()
+            if (input.readUnsignedByte() != 1) return null
+            input.readFully(ByteArray(4))
+            then(0, input.readUnsignedShort())
+        }
+    } catch (_: IOException) {
+        null
+    }
+
+    /** Whether a local SOCKS5 port says outright that it takes no UDP, as the programs behind TCP-only networks do. Silence or an error is not that answer. */
+    fun refusesUdp(port: Int): Boolean = associate(port, 1_500) { code, _ -> code != 0 } ?: false
+
+    /** Whether UDP passes: a question to a public DNS server through the port's UDP association, asked up to three times. */
+    fun udpThroughSocks(port: Int, timeoutMs: Int = 3_000): Boolean = associate(port, timeoutMs) { code, to ->
+        if (code != 0) return@associate false
+        val name = byteArrayOf(7) + "example".toByteArray() + byteArrayOf(3) + "com".toByteArray() + byteArrayOf(0, 0, 1, 0, 1)
+        val question = byteArrayOf(0, 0, 0, 1, 8, 8, 8, 8, 0, 53) + byteArrayOf(0x42, 0x52, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0) + name
+        java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1")).use { udp ->
+            udp.soTimeout = timeoutMs / 3
+            val answer = java.net.DatagramPacket(ByteArray(1500), 1500)
+            (1..3).any {
+                udp.send(java.net.DatagramPacket(question, question.size, InetSocketAddress("127.0.0.1", to)))
+                // 10 bytes of SOCKS header come before the answer, which carries the question's own id.
+                runCatching { udp.receive(answer) }.isSuccess && answer.length > 12 && answer.data[10] == 0x42.toByte() && answer.data[11] == 0x52.toByte()
+            }
+        }
+    } ?: false
+
+    /** A TLS connection to `host` through a local SOCKS5 port with no password; null when anything on the way failed. */
+    private fun <T> overSocks(port: Int, host: String, timeoutMs: Int, then: (SSLSocket, left: () -> Unit) -> T?): T? = try {
         val until = System.nanoTime() + timeoutMs * 1_000_000L
         Socket().use { raw ->
             // What is left of the time, for the socket read next: Android's TLS sockets keep a timeout of their own.
@@ -68,14 +164,11 @@ object Net {
                 s.startHandshake()
                 if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, s.session)) throw IOException("wrong certificate")
                 left(s)
-                s.outputStream.write("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: Bridge\r\nConnection: close\r\n\r\n".toByteArray())
-                s.outputStream.flush()
-                val status = s.inputStream.bufferedReader(Charsets.ISO_8859_1).readLine().orEmpty()
-                Regex("^HTTP/1\\.[01] 204\\b").containsMatchIn(status)
+                then(s) { left(s) }
             }
         }
     } catch (_: Exception) {
-        false
+        null
     }
 
     /** SOCKS5 without a password: asks for `host` by name and reads the answer to its end. */

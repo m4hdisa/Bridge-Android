@@ -58,6 +58,8 @@ const val HEALTH_EVERY_MS = 1_000L
 private const val HEALTH_HIDDEN_EVERY_MS = 30_000L
 private const val HEALTH_MISSES = 3
 
+private val WAY_TAGS = setOf(BoxConfig.FOX_TAG, BoxConfig.WAY_TAG)
+
 /** How many tries a config's ping gets: the lower counts, and only this many misses fail it. */
 private const val PING_TRIES = 2
 
@@ -105,6 +107,41 @@ class AppModel(context: Context) {
         private set
     var warpLocation by mutableStateOf(store.warpLocation)
         private set
+
+    /** What Bridge can open on this phone, in the order the pages show it. */
+    val ways: List<WayKind> = WayKind.entries.filter { FreeWays.isInstalled(app, it) }
+    private val freeWays by lazy { FreeWays(app) { } }
+
+    /** Where each free way leaves from, what carries it there, and the advanced connection's tunnels. */
+    var wayPlaces by mutableStateOf(Ways.FREE.associateWith { store.placeOf(it) })
+        private set
+    var relays by mutableStateOf(WayKind.entries.associateWith { store.relayOf(it) })
+        private set
+    var chain by mutableStateOf(store.chain)
+        private set
+    var pro by mutableStateOf(store.pro)
+        private set
+
+    /** The locations VeePN and VPN Gate offer, once they were asked. */
+    var offered by mutableStateOf<Map<WayKind, List<FreePlace>>>(emptyMap())
+        private set
+    var findingPlaces by mutableStateOf<Set<WayKind>>(emptySet())
+        private set
+
+    /** The user's own Tor bridges, one a line. */
+    var torBridges by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** The path being tried while connecting, and the words that fill in `progress`. */
+    var trying by mutableStateOf<List<Hop>?>(null)
+        private set
+    var progressArgs by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** The full test: the one running, or the last. */
+    var wayTest by mutableStateOf<WayTest?>(null)
+        private set
+    private var tester: WayTester? = null
 
     /** Firefox VPN can run here: this build has Arman VPN's core. */
     val foxAvailable = FoxCore.isAvailable(app)
@@ -192,11 +229,24 @@ class AppModel(context: Context) {
         loadNames()
         onVpnState()
         findHome()
+        work.execute {
+            val last = WayTester(app, waysLog) {}.last()
+            val bridges = runCatching { freeWays.ownBridges }.getOrDefault(emptyList())
+            val known = listOf(WayKind.VeePN, WayKind.VpnGate).associateWith { freeWays.knownPlaces(it) }.filterValues { it.isNotEmpty() }
+            ui {
+                if (wayTest == null) wayTest = last
+                torBridges = bridges
+                offered = known + offered
+            }
+        }
     }
+
+    private val waysLog get() = File(app.filesDir, BridgeVpnService.WARP_LOG_FILE)
 
     fun close() {
         VpnState.removeListener(stateListener)
         WarpRunner.onNames = null
+        tester?.stop()
         work.shutdownNow()
     }
 
@@ -331,7 +381,11 @@ class AppModel(context: Context) {
         status = VpnState.status
         vpnError = VpnState.error
         progress = VpnState.progress
+        progressArgs = VpnState.progressArgs
+        trying = VpnState.trying
         if (wasRunning && status == VpnState.Status.Running) return
+        // The full test opens ways on this line too: it makes room for the connection.
+        if (status != VpnState.Status.Stopped) stopWayTest()
         // Connecting again: the SNI finder that was looking makes way for it.
         if (status != VpnState.Status.Stopped) stopFindingNames()
         if (status == VpnState.Status.Stopped && vpnError == app.getString(R.string.warp_no_way)) findWarpNamesAfterFailure()
@@ -341,6 +395,7 @@ class AppModel(context: Context) {
         }
         if (status == VpnState.Status.Running) {
             connectedAt = System.currentTimeMillis()
+            VpnState.session?.note?.let { say(it) }
             findHome()
             // GitHub may only be reachable now, through the VPN.
             checkForUpdate()
@@ -555,7 +610,7 @@ class AppModel(context: Context) {
 
     private fun connect(askPermission: (Intent) -> Unit) {
         pendingPermission = askPermission
-        if (store.servers.isEmpty() && !Warp.isWarp(store.selected) && !Fox.isFox(store.selected)) {
+        if (store.servers.isEmpty() && !Ways.isWay(store.selected)) {
             localError = R.string.no_servers
             return
         }
@@ -623,8 +678,12 @@ class AppModel(context: Context) {
     /** Whether Bridge is on screen: the connection is checked every second only then, to spare the battery. */
     var visible = true
         set(value) {
+            val shown = value && !field
             field = value
-            if (value && running) checkNow()
+            if (!running) return
+            if (value) checkNow()
+            // What was used while nobody looked is added up by sing-box, so the reading starts fresh with it.
+            if (shown) startTraffic()
         }
 
     /**
@@ -650,7 +709,7 @@ class AppModel(context: Context) {
                 var city = health.city
                 var at = health.at
                 var moved = false
-                if (delay > 0 && (exitFor != now || ip == null)) {
+                if (delay > 0 && (exitFor != now || ip == null) && (visible || exitFor != now)) {
                     val exit = exitLocation(session.proxy)
                     ip = exit?.ip
                     country = exit?.country
@@ -659,7 +718,7 @@ class AppModel(context: Context) {
                     exitFor = now
                     // Remembered for the config's flag; Free WARP isn't in the list.
                     val id = now?.let { session.idOf(it) }
-                    if (country != null && id != null && id != AUTO && id != Warp.ID && id != Fox.ID) {
+                    if (country != null && id != null && id != AUTO && !Ways.isWay(id)) {
                         store.update(id) { it.copy(exit = country) }
                         moved = true
                     }
@@ -686,19 +745,19 @@ class AppModel(context: Context) {
     private fun startTraffic() {
         val round = ++trafficRound
         work.execute {
-            var totalDown = 0L
-            var totalUp = 0L
-            while (round == trafficRound) {
+            // Only while Bridge is on screen: every reading also draws the page again.
+            while (round == trafficRound && visible) {
                 val session = VpnState.session ?: break
+                var (totalUp, totalDown) = Clash.totals(session.clash) ?: (traffic.totalUp to traffic.totalDown)
                 runCatching {
-                    Clash.traffic(session.clash, { round == trafficRound }) { up, down ->
+                    Clash.traffic(session.clash, { round == trafficRound && visible }) { up, down ->
                         totalDown += down
                         totalUp += up
                         val t = Traffic(down, up, totalDown, totalUp)
                         ui { if (round == trafficRound) traffic = t }
                     }
                 }
-                if (round == trafficRound) Thread.sleep(1_000)
+                if (round == trafficRound && visible) Thread.sleep(1_000)
             }
         }
     }
@@ -808,10 +867,133 @@ class AppModel(context: Context) {
         return list.firstOrNull { it.id == id }
     }
 
-    val autoSelected get() = servers.size > 1 && selected != Warp.ID && selected != Fox.ID && servers.none { it.id == selected }
+    val autoSelected get() = servers.size > 1 && !Ways.isWay(selected) && servers.none { it.id == selected }
 
     val warpSelected get() = Warp.isWarp(selected)
     val foxSelected get() = Fox.isFox(selected)
+
+    /** One of the free ways, or the advanced connection, is picked. */
+    val waySelected get() = Ways.isWay(selected)
+
+    /** The tunnels the running connection goes through, outer first; empty through a server of the user's own. */
+    val liveHops: List<Hop> get() = if (running && (currentTag == null || currentTag in WAY_TAGS || BoxConfig.isWarpTag(currentTag))) VpnState.session?.hops.orEmpty() else emptyList()
+
+    /** The tunnels the choice means, with a relay the user chose; what Bridge adds by itself shows once it is used. */
+    val chosenHops: List<Hop> get() {
+        val kind = Ways.kindOf(selected) ?: return if (selected == Ways.CHAIN) chain else emptyList()
+        val relay = relays[kind]
+        val own = Hop(kind, if (kind == WayKind.Warp && relay?.kind != null) "" else placeOf(kind))
+        return if (relay?.kind != null) listOf(Hop(relay.kind, relay.location), own) else listOf(own)
+    }
+
+    fun placeOf(kind: WayKind): String = when (kind) {
+        WayKind.Warp -> warpLocation
+        WayKind.Firefox -> foxLocation
+        else -> wayPlaces[kind].orEmpty()
+    }
+
+    private fun wayChanged(kind: WayKind?) {
+        // Changing the path in use, also while it is still connecting, connects again with the new one.
+        val inUse = if (kind == null) selected == Ways.CHAIN else selected == Ways.idOf(kind)
+        if (inUse && status != VpnState.Status.Stopped) reconnect()
+    }
+
+    /** Puts a free way in use; a connection that is up, or on its way, starts again with it. */
+    fun pickWay(id: String) {
+        if (id == selected) return
+        if (status == VpnState.Status.Stopped) return select(id)
+        store.selected = id
+        selected = id
+        reconnect()
+    }
+
+    /** Where a way leaves from. Free WARP's and Firefox VPN's have their own functions, which also put them in use. */
+    fun changePlace(kind: WayKind, location: String) {
+        if (kind == WayKind.Warp) return changeWarpLocation(location)
+        if (kind == WayKind.Firefox) return changeFoxLocation(location)
+        if (location == placeOf(kind)) return
+        store.setPlace(kind, location)
+        wayPlaces = wayPlaces + (kind to location)
+        wayChanged(kind)
+    }
+
+    fun changeRelay(kind: WayKind, relay: Relay) {
+        if (relay == relays[kind]) return
+        store.setRelay(kind, relay)
+        relays = relays + (kind to relay)
+        wayChanged(kind)
+    }
+
+    fun changeChain(hops: List<Hop>) {
+        if (hops == chain) return
+        store.chain = hops
+        chain = hops
+        wayChanged(null)
+    }
+
+    fun changePro(on: Boolean) {
+        store.pro = on
+        pro = on
+    }
+
+    /** Asks VeePN or VPN Gate for its locations, when they aren't known yet. */
+    fun findPlaces(kind: WayKind) {
+        if (kind != WayKind.VeePN && kind != WayKind.VpnGate || offered[kind]?.isNotEmpty() == true || kind in findingPlaces) return
+        findingPlaces = findingPlaces + kind
+        work.execute {
+            val found = runCatching { freeWays.findPlaces(kind) }.getOrDefault(emptyList())
+            ui {
+                findingPlaces = findingPlaces - kind
+                if (found.isNotEmpty()) offered = offered + (kind to found)
+            }
+        }
+    }
+
+    fun changeTorBridges(text: String) {
+        work.execute {
+            val kept = runCatching { freeWays.setOwnBridges(text) }.getOrDefault(emptyList())
+            ui {
+                torBridges = kept
+                say(if (kept.isEmpty() && text.isNotBlank()) R.string.tor_bridges_bad else R.string.tor_bridges_saved, kept.size)
+                wayChanged(WayKind.Tor)
+            }
+        }
+    }
+
+    // ---------- the full test ----------
+
+    fun startWayTest() {
+        // Beside a connection it would measure what that left of the line.
+        if (tester != null || status != VpnState.Status.Stopped) return
+        val kinds = ways.filter { it != WayKind.Firefox || foxAccounts?.any { a -> a.ready } == true }
+        val one = WayTester(app, waysLog) { t -> ui { if (tester != null) wayTest = t } }
+        tester = one
+        wayTest = WayTest(true, System.currentTimeMillis(), Ways.toTest(kinds).map { WayTry(it) })
+        work.execute {
+            val done = runCatching { one.run(kinds) }.getOrNull() ?: one.last()
+            ui {
+                tester = null
+                wayTest = done
+            }
+        }
+    }
+
+    fun stopWayTest() {
+        tester?.stop()
+    }
+
+    /** Uses a way the test found: a network by itself, or one inside another. */
+    fun useWay(hops: List<Hop>) {
+        if (hops.size == 1) return pickWay(Ways.idOf(hops[0].kind))
+        store.chain = hops
+        chain = hops
+        if (selected == Ways.CHAIN && status != VpnState.Status.Stopped) reconnect() else pickWay(Ways.CHAIN)
+    }
+
+    /** For PageShots only. */
+    internal fun pretendTest(test: WayTest?) {
+        wayTest = test
+    }
 
     /** Whether the running connection goes through Firefox VPN (see throughWarp). */
     val throughFox get() = running && (currentTag?.let { it == BoxConfig.FOX_TAG } ?: (foxSelected && VpnState.session?.tags?.containsKey(Fox.ID) == true))
@@ -821,7 +1003,7 @@ class AppModel(context: Context) {
      * outbound), not what is picked, so the dashboard says WARP only while traffic goes there.
      * Before the first check knows, Free WARP picked and in the running config counts.
      */
-    val throughWarp get() = running && (currentTag?.let { it == BoxConfig.WARP_TAG } ?: (warpSelected && VpnState.session?.tags?.containsKey(Warp.ID) == true))
+    val throughWarp get() = running && (currentTag?.let { BoxConfig.isWarpTag(it) } ?: (warpSelected && VpnState.session?.tags?.containsKey(Warp.ID) == true))
 
     /** A subscription address, or text with share links in it (or a JSON config). */
     fun addText(text: String) {

@@ -69,7 +69,7 @@ class FoxTest {
         val servers = (0..1).map { "id$it" to ShareLink.parse("vless://$uuid@203.0.113.${it + 1}:443?security=tls&sni=s$it.example.com#S$it") }
         fun input(selected: String, foxPort: Int?) = BoxInput(
             servers, selected, servers.map { it.first }, false, null, null, LocalAccess(9090, "", "secret"), LocalAccess(2080, "user", "pass"),
-            foxPort = foxPort, cachePath = File("build/cache.db").absolutePath.replace('\\', '/'),
+            wayPort = foxPort, cachePath = File("build/cache.db").absolutePath.replace('\\', '/'),
         )
         val built = BoxConfig.build(input(Fox.ID, 10810))
         val outbounds = JSONObject(built.json).getJSONArray("outbounds").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.associateBy { it.getString("tag") }

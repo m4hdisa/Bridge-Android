@@ -39,6 +39,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -65,7 +66,14 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var server: CommandServer? = null
     private var monitor: NetworkMonitor? = null
     private var xray: XrayProcess? = null
+
+    /** The free way in use, and Free WARP's runner when that is WARP on the phone's own line. */
+    private var tunnels: Tunnels? = null
     private var warp: WarpRunner? = null
+
+    /** The program behind the tunnel in use ended by itself: the next check needn't wait to see it fail. */
+    @Volatile
+    private var programEnded = false
 
     /** Held while starting and while cleaning up, so a disconnect during a long start waits for it to let go. */
     private val lock = Any()
@@ -109,24 +117,28 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 // With FakeIP the made-up answers are kept in one file across connections, since
                 // apps keep using them after a reconnect; otherwise each connection has a file of its own.
                 .copy(logPath = log.path, clash = clash, proxy = proxy, cachePath = if (store.fakeIp) File(filesDir, FAKEIP_CACHE).path else freshCacheFile().path)
-            if (Warp.isWarp(store.selected)) {
-                val runner = WarpRunner(this, warpLog).also { warp = it }
-                // A disconnect just before the runner existed couldn't stop it.
-                if (stopping) {
-                    runner.stop()
+            var way: Tunnels.Result? = null
+            if (Ways.isWay(store.selected)) {
+                programEnded = false
+                val opening = Tunnels(this, warpLog) { stopping }.also { tunnels = it }
+                opening.progress = { VpnState.progress(it.res, it.args, it.hops) }
+                way = try {
+                    opening.connect(store.selected, store) { programEnded = true }
+                } catch (e: FoxException) {
+                    throw e
+                } catch (e: WarpException) {
+                    throw e
+                } catch (e: IOException) {
+                    Log.e(TAG, "the way didn't open", e)
+                    warpNote("It didn't connect: ${e.message}")
+                    val name = Ways.kindOf(store.selected)?.label ?: store.chain.joinToString(" → ") { it.kind.label }
+                    if (!stopping) cleanUp(getString(R.string.way_failed, name))
                     return@synchronized
                 }
-                val died = { if (VpnState.status == VpnState.Status.Running) fail(getString(R.string.warp_died)) }
-                val port = runner.start(store.warpLocation, { VpnState.progress(it) }, died)
                 if (stopping) return@synchronized
-                input = input.copy(warpPort = port)
-            }
-            if (Fox.isFox(store.selected)) {
-                VpnState.progress(R.string.progress_fox)
-                foxUsed = true
-                val port = FoxCore.get(this).connect(store.foxLocation) { stopping }
-                if (stopping) return@synchronized
-                input = input.copy(foxPort = port)
+                warp = way.warp
+                val spares = if (way.warp?.movable == true) listOf(freePort(), freePort()) else emptyList()
+                input = input.copy(wayPort = way.port, warpSpares = spares, tcpOnly = Net.refusesUdp(way.port))
             }
             VpnState.progress(R.string.progress_starting)
             val forXray = input.servers.filter { it.second.usesXray }
@@ -156,12 +168,12 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 server.startOrReloadService(built.json, overrides())
             }
             if (stopping) return@synchronized
-            VpnState.session = VpnState.Session(clash, proxy, built.tags)
+            VpnState.session = VpnState.Session(clash, proxy, built.tags, way?.hops.orEmpty(), way?.relayed == true, way?.failed.orEmpty(), way?.note)
             VpnState.set(VpnState.Status.Running)
             showSpeed(clash)
             // The account a public starter one stood in for, made through the tunnel now that it works.
             warp?.let { w -> Thread { runCatching { w.replaceStarterAccount(proxy) } }.apply { isDaemon = true }.start() }
-            if (warp != null) watchWarp(clash)
+            if (way != null) watchWay(clash, way, input.warpSpares)
             refreshNames(clash, proxy)
         } catch (e: FoxException) {
             Log.e(TAG, "Firefox VPN failed", e)
@@ -255,7 +267,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         if (stopping) return
         stopping = true
         VpnState.set(VpnState.Status.Stopping)
-        runCatching { warp?.stop() }
+        runCatching { tunnels?.stop() }
         runCatching { nameFinder?.stop() }
         Thread { synchronized(lock) { cleanUp(error) } }.start()
     }
@@ -278,46 +290,70 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         server = null
         runCatching { xray?.stop() }
         xray = null
-        runCatching { warp?.stop() }
+        // Firefox VPN's core keeps running for the Servers page; only its proxy goes off.
+        runCatching { tunnels?.stop() }
+        tunnels = null
         warp = null
         runCatching { monitor?.stop() }
         monitor = null
-        // Firefox VPN's core keeps running for the Servers page; only its proxy goes off.
-        if (foxUsed) {
-            foxUsed = false
-            runCatching { FoxCore.get(this).disconnect() }
-        }
     }
-
-    /** Whether this connection turned Firefox VPN's proxy on. */
-    @Volatile
-    private var foxUsed = false
 
     override fun onRevoke() = stopVpn()
 
     /**
-     * Checks a Free WARP connection every few seconds with a real request through it, and connects
-     * it again when it stops carrying traffic (see WarpRecovery). This runs in the service, so it
-     * works with Bridge closed too; the dashboard's own check only runs while it is open.
+     * Checks a connection through a free way every few seconds with a real request through it, and
+     * mends it when it stops carrying traffic (see WarpRecovery). Free WARP alone first moves to
+     * another of its ways while the VPN stays on (WarpRunner.move); otherwise Bridge connects again.
+     * This runs in the service, so it works with Bridge closed too; the dashboard's own check only
+     * runs while it is open.
      */
-    private fun watchWarp(clash: LocalAccess) {
+    private fun watchWay(clash: LocalAccess, way: Tunnels.Result, spares: List<Int>) {
         val recovery = recovery
-        val runner = warp ?: return
-        val upAt = SystemClock.elapsedRealtime()
+        val runner = way.warp
+        // sing-box's outbounds for Free WARP, and the port each leads to.
+        val slots = listOf(BoxConfig.WARP_TAG to way.port) + spares.mapIndexed { i, port -> BoxConfig.warpSpareTag(i) to port }
         Thread {
-            keepNameReserve(runner)
+            var upAt = SystemClock.elapsedRealtime()
+            var inUse = slots[0].second
+            var proven = false
+            // Said once: after that the usual waits between tries go on.
+            var endSeen = false
+            fun ended() = !endSeen && (programEnded || tunnels?.alive == false)
+            if (runner != null) keepNameReserve(runner)
             while (true) {
                 val until = SystemClock.elapsedRealtime() + WarpRecovery.CHECK_EVERY_MS
-                while (isLive(clash) && SystemClock.elapsedRealtime() < until) Thread.sleep(1_000)
+                while (isLive(clash) && !ended() && SystemClock.elapsedRealtime() < until) Thread.sleep(1_000)
                 if (!isLive(clash)) return@Thread
-                val ok = Clash.delay(clash, "proxy", CHECK_TIMEOUT_MS) > 0
+                val gone = ended()
+                if (gone) endSeen = true
+                val ok = !gone && Clash.delay(clash, "proxy", CHECK_TIMEOUT_MS) > 0
                 if (!isLive(clash)) return@Thread
-                if (!ok) keepNameReserve(runner)
                 val lived = SystemClock.elapsedRealtime() - upAt
-                if (!recovery.afterCheck(ok, SystemClock.elapsedRealtime(), ::internetWorks) { runner.hasOtherName(lived) }) continue
-                runner.lostTraffic(lived)
+                if (ok && !proven && lived >= Warp.WAY_PROVEN_MS) {
+                    proven = true
+                    runner?.proven()
+                }
+                if (!ok && runner != null) keepNameReserve(runner)
+                // A program that ended isn't coming back, so there is nothing to wait for.
+                val now = gone && recovery.tries == 0 && internetWorks()
+                if (!now && !recovery.afterCheck(ok, SystemClock.elapsedRealtime(), ::internetWorks) { runner?.hasOtherName(lived) == true }) continue
+                programEnded = false
+                runner?.lostTraffic(lived)
+                if (runner?.movable == true && spares.isNotEmpty()) {
+                    val port = runCatching { runner.move(slots.map { it.second }.filter { it != inUse }) }.getOrNull()
+                    if (!isLive(clash)) return@Thread
+                    val tag = slots.firstOrNull { it.second == port }?.first
+                    if (tag != null && runCatching { Clash.select(clash, tag) }.getOrDefault(false)) {
+                        inUse = port!!
+                        upAt = SystemClock.elapsedRealtime()
+                        proven = false
+                        endSeen = false
+                        continue
+                    }
+                }
                 val tries = recovery.tries
-                warpNote("Free WARP stopped carrying traffic, so Bridge connects it again${if (tries > 1) " (try $tries)" else ""}")
+                warpNote("${way.hops.last().kind.label} stopped carrying traffic, so Bridge connects it again${if (tries > 1) " (try $tries)" else ""}")
+                Tunnels.died(way.hops)
                 connectAgain(clash)
                 return@Thread
             }
@@ -359,10 +395,14 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
         warpNote("Free WARP: ${if (left.isEmpty()) "every server name was cut" else "only ${left.joinToString()} is left"}, so Bridge looks for new names in the background; the VPN stays connected")
         Thread {
-            val found = runCatching { finder.findNames().names > 0 }.getOrDefault(false)
-            synchronized(this) { if (nameFinder === finder) nameFinder = null }
+            val found = runCatching { finder.findNames(background = true).names > 0 }.getOrDefault(false)
+            synchronized(this) {
+                // None at all: the network cuts every name, so looking again soon would only load the line.
+                if (!found && nameFinder === finder) namesSearchedAt = SystemClock.elapsedRealtime() + Warp.HOPELESS_WAIT_MS - Warp.SNI_SEARCH_EVERY_MS
+                if (nameFinder === finder) nameFinder = null
+            }
             val clash = VpnState.session?.clash
-            val name = warp?.sni
+            val name = WarpRunner.liveName.takeIf { warp != null }
             if (!found || stopping || clash == null || name == null) return@Thread
             val names = finder.names()
             if (names.current == name || !names.recentlyCut(name)) return@Thread
@@ -418,18 +458,31 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         Log.w(TAG, text)
     }
 
-    /** The speed in the notification, every second while connected, from the Clash API. */
+    /**
+     * The speed in the notification, every second while connected, from the Clash API. Nothing is
+     * read or drawn while the phone's screen is off, where it cost battery for a line nobody sees.
+     */
     private fun showSpeed(clash: LocalAccess) {
         Thread {
             val manager = getSystemService(NotificationManager::class.java)
-            while (!stopping && VpnState.session?.clash === clash) {
+            val power = getSystemService(android.os.PowerManager::class.java)
+            val live = { !stopping && VpnState.session?.clash === clash }
+            var shown = ""
+            while (live()) {
+                if (!power.isInteractive) {
+                    Thread.sleep(2_000)
+                    continue
+                }
                 runCatching {
-                    Clash.traffic(clash, { !stopping && VpnState.session?.clash === clash }) { up, down ->
+                    Clash.traffic(clash, { live() && power.isInteractive }) { up, down ->
                         val text = "↓ ${io.github.m4hdisa.bridge.ui.rate(down)}   ↑ ${io.github.m4hdisa.bridge.ui.rate(up)}"
-                        if (!stopping) runCatching { manager.notify(NOTIFICATION_ID, notification(text)) }
+                        if (live() && text != shown) {
+                            shown = text
+                            runCatching { manager.notify(NOTIFICATION_ID, notification(text)) }
+                        }
                     }
                 }
-                if (!stopping) Thread.sleep(1_000)
+                if (live()) Thread.sleep(1_000)
             }
         }.apply { isDaemon = true }.start()
     }

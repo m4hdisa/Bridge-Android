@@ -384,9 +384,7 @@ fun ConnectKey(
     val pressed by interaction.collectIsPressedAsState()
     val lit by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, tween(500), label = "lit")
     val glow by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, tween(700), label = "glow")
-    val turning = rememberInfiniteTransition(label = "key")
-    val arc = turning.animateFloat(0f, 360f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "arc").value
-    val swirl = turning.animateFloat(0f, 360f, infiniteRepeatable(tween(14_000, easing = androidx.compose.animation.core.LinearEasing)), label = "swirl").value
+    // Only while connecting does anything turn: an endless animation keeps the phone drawing all the time.
     val deep = Color(0xFF0230B0)
     Box(
         modifier
@@ -406,6 +404,7 @@ fun ConnectKey(
                 .border(1.dp, if (on) Bridge.brand.copy(alpha = 0.3f) else Color(0x12FFFFFF), CircleShape),
         )
         if (busy) {
+            val arc by rememberInfiniteTransition(label = "key").animateFloat(0f, 360f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "arc")
             androidx.compose.foundation.Canvas(Modifier.size(200.dp * k)) {
                 val w = 1.5.dp.toPx()
                 drawArc(
@@ -430,8 +429,8 @@ fun ConnectKey(
                     drawRect(Brush.verticalGradient(listOf(Color(0xFF2B2B2B), Color(0xFF1A1A1A))))
                     if (lit > 0f) {
                         drawRect(Brush.verticalGradient(0f to Color(0xFF3D6BF5), 0.45f to Bridge.primary, 1f to deep), alpha = lit)
-                        // A soft light slowly turning inside it.
-                        rotate(swirl) {
+                        // A soft light inside it.
+                        rotate(40f) {
                             drawCircle(
                                 Brush.sweepGradient(
                                     0f to Color.Transparent,

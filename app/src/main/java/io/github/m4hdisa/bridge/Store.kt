@@ -124,6 +124,34 @@ class Store(context: Context) {
         get() = Warp.location(prefs.getString("warpLocation", null))
         set(value) = prefs.edit().putString("warpLocation", value).apply()
 
+    /** Where each free way leaves from (a Hop's location); Free WARP's and Firefox VPN's are their own settings. */
+    fun placeOf(kind: WayKind): String = when (kind) {
+        WayKind.Warp -> ""
+        WayKind.Firefox -> foxLocation
+        else -> prefs.getString("place.${kind.id}", "") ?: ""
+    }
+
+    fun setPlace(kind: WayKind, location: String) = when (kind) {
+        WayKind.Warp -> warpLocation = location
+        WayKind.Firefox -> foxLocation = location
+        else -> prefs.edit().putString("place.${kind.id}", location).apply()
+    }
+
+    /** What carries each way to its network. */
+    fun relayOf(kind: WayKind): Relay = Relay.of(prefs.getString("relay.${kind.id}", null))
+
+    fun setRelay(kind: WayKind, relay: Relay) = prefs.edit().putString("relay.${kind.id}", relay.text()).apply()
+
+    /** The advanced connection's tunnels, outer first. */
+    var chain: List<Hop>
+        get() = Hop.list(prefs.getString("chain", null)).takeIf { it.size == 2 } ?: listOf(Hop(WayKind.Warp), Hop(WayKind.Opera))
+        set(value) = prefs.edit().putString("chain", Hop.text(value)).apply()
+
+    /** The Dashboard's path shows the relay too and lets it be chosen. */
+    var pro: Boolean
+        get() = prefs.getBoolean("pro", false)
+        set(value) = prefs.edit().putBoolean("pro", value).apply()
+
     /** The Telegram channel was offered once (see TelegramInvite); it is not offered again. */
     var telegramAsked: Boolean
         get() = prefs.getBoolean("telegramAsked", false)
@@ -171,7 +199,7 @@ class Store(context: Context) {
     fun removeSubscription(id: String) {
         servers = servers.filter { it.subscription != id }
         subscriptions = subscriptions.filter { it.id != id }
-        if (!Warp.isWarp(selected) && !Fox.isFox(selected) && servers.none { it.id == selected }) selected = AUTO
+        if (!Ways.isWay(selected) && servers.none { it.id == selected }) selected = AUTO
     }
 
     @Synchronized

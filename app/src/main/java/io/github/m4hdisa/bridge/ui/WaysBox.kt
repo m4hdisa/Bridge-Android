@@ -1,0 +1,316 @@
+package io.github.m4hdisa.bridge.ui
+
+import android.text.format.DateUtils
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.m4hdisa.bridge.AppModel
+import io.github.m4hdisa.bridge.Hop
+import io.github.m4hdisa.bridge.R
+import io.github.m4hdisa.bridge.Relay
+import io.github.m4hdisa.bridge.SiteCheck
+import io.github.m4hdisa.bridge.VpnState
+import io.github.m4hdisa.bridge.WayKind
+import io.github.m4hdisa.bridge.WayTest
+import io.github.m4hdisa.bridge.WayTry
+import io.github.m4hdisa.bridge.Ways
+
+/** A box opened in place on the Servers page, like Free WARP's. */
+@Composable
+private fun OpenBox(content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape).padding(8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+    content = content,
+)
+
+private fun lineOf(kind: WayKind) = when (kind) {
+    WayKind.Psiphon -> R.string.way_psiphon
+    WayKind.Opera -> R.string.way_opera
+    WayKind.VeePN -> R.string.way_veepn
+    WayKind.VpnGate -> R.string.way_vpngate
+    else -> R.string.way_tor
+}
+
+private fun moreOf(kind: WayKind) = when (kind) {
+    WayKind.Psiphon -> R.string.way_psiphon_more
+    WayKind.Opera -> R.string.way_opera_more
+    WayKind.VeePN -> R.string.way_veepn_more
+    WayKind.VpnGate -> R.string.way_vpngate_more
+    else -> R.string.way_tor_more
+}
+
+/** What the tile and the dashboard say about the free way in use: where it leaves from, or the two tunnels. */
+@Composable
+fun wayTitle(model: AppModel): String = Ways.kindOf(model.selected)?.label ?: stringResource(R.string.chain_title)
+
+@Composable
+fun wayLine(model: AppModel): String {
+    val kind = Ways.kindOf(model.selected) ?: return chainName(model.chain)
+    return placeOption(model, kind, model.placeOf(kind)).title
+}
+
+/** "WARP › Opera": outer first, as the traffic meets them; kept left to right in Persian too. */
+fun chainName(hops: List<Hop>) = "⁦${hops.joinToString(" › ") { it.kind.label }}⁩"
+
+/** The free networks, one row each, and the advanced connection. The first tap uses a row and opens it; later taps open and close it. */
+@Composable
+internal fun WaysBox(model: AppModel, onPick: (WayPick) -> Unit) {
+    var open by remember { mutableStateOf(model.selected.takeIf { Ways.kindOf(it) in Ways.FREE || it == Ways.CHAIN }) }
+    fun tap(id: String) {
+        if (model.selected != id) {
+            model.pickWay(id)
+            open = id
+        } else {
+            open = if (open == id) null else id
+        }
+    }
+    OpenBox {
+        for (kind in Ways.FREE.filter { it in model.ways }) {
+            val id = Ways.idOf(kind)
+            val failed = failedInTest(model, kind)
+            WayRow(model.selected == id, { WayMark(kind, 24.dp) }, kind.label, stringResource(if (failed) R.string.way_failed_test else lineOf(kind)), failed, open == id, { tap(id) }) {
+                ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
+                RelayRow(model, kind, onPick)
+                val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate) "" else " " + stringResource(R.string.way_no_udp)
+                Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+                if (kind == WayKind.Tor) TorBridges(model)
+            }
+        }
+        HorizontalDivider(color = Bridge.border)
+        WayRow(model.selected == Ways.CHAIN, { Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.chain_title), stringResource(R.string.chain_line), false, open == Ways.CHAIN, { tap(Ways.CHAIN) }) {
+            Text(stringResource(R.string.chain_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            model.chain.forEachIndexed { i, hop ->
+                ChoiceRow(stringResource(if (i == 0) R.string.way_relay else R.string.chain_tunnel), { WayMark(hop.kind, 20.dp) }, hop.kind.label) { onPick(WayPick.Part(i)) }
+                if (hop.kind != WayKind.Warp) ChoiceRow(stringResource(if (i == 0) R.string.way_relay_location else R.string.way_location), placeOption(model, hop.kind, hop.location)) { onPick(WayPick.PartPlace(i)) }
+            }
+            Text(stringResource(R.string.chain_good), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+            Ways.PRESETS.forEachIndexed { i, (outer, inner) ->
+                if (usable(model, outer) && usable(model, inner) && outer in model.ways && inner in model.ways) {
+                    val on = model.chain[0].kind == outer && model.chain[1].kind == inner
+                    Preset(on, outer, inner, stringResource(WHY[i])) { if (!on) model.changeChain(listOf(Hop(outer), Hop(inner))) }
+                }
+            }
+        }
+    }
+}
+
+private val WHY = listOf(R.string.way_why_0, R.string.way_why_1, R.string.way_why_2, R.string.way_why_3, R.string.way_why_4, R.string.way_why_5)
+
+@Composable
+private fun Preset(on: Boolean, outer: WayKind, inner: WayKind, why: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(ItemShape).background(if (on) TileOn else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Marks(listOf(outer, inner))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(chainName(listOf(Hop(outer), Hop(inner))), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(why, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+        }
+        if (on) Icon(Icons.Check, null, Modifier.size(16.dp), tint = Bridge.brand)
+    }
+}
+
+@Composable
+private fun Marks(kinds: List<WayKind>) {
+    Row(Modifier.width(50.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { kinds.forEach { WayMark(it, 20.dp) } }
+}
+
+/** What carries a way to its network. */
+@Composable
+private fun RelayRow(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
+    val relay = model.relays[kind] ?: Relay.AUTO
+    val chosen = relay.kind
+    ChoiceRow(
+        stringResource(R.string.way_relay),
+        {
+            if (chosen != null) WayMark(chosen, 20.dp)
+            else if (relay.none) DirectionalIcon(Icons.ArrowRight, null, Modifier.size(18.dp))
+            else Icon(Icons.Sparkles, null, Modifier.size(18.dp), tint = Bridge.brand)
+        },
+        chosen?.label ?: stringResource(if (relay.none) R.string.way_relay_none else R.string.way_relay_auto),
+    ) { onPick(WayPick.RelayFor(kind)) }
+}
+
+@Composable
+private fun WayRow(on: Boolean, mark: @Composable () -> Unit, title: String, line: String, warn: Boolean, open: Boolean, onClick: () -> Unit, more: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(ItemShape).background(if (on) TileOn else Color.Transparent)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { mark() }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground, maxLines = 1)
+                Text(line, style = MaterialTheme.typography.bodySmall, color = if (warn) Bridge.warning else Bridge.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(6.dp))
+            if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = Bridge.brand) else Icon(Icons.ChevronDown, null, Modifier.size(16.dp), tint = Bridge.mutedForeground)
+        }
+        if (open) Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = more)
+    }
+}
+
+/** The user's own Tor bridges, one a line; empty uses the ones the Tor Project suggests. */
+@Composable
+private fun TorBridges(model: AppModel) {
+    var text by remember(model.torBridges) { mutableStateOf(model.torBridges.joinToString("\n")) }
+    Text(stringResource(R.string.tor_bridges), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 4.dp))
+    OutlinedTextField(
+        text,
+        { text = it },
+        Modifier.fillMaxWidth(),
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono, textDirection = TextDirection.Ltr, color = Bridge.foreground),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+        minLines = 2,
+        maxLines = 5,
+    )
+    Text(stringResource(R.string.tor_bridges_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+    if (text.trim() != model.torBridges.joinToString("\n")) OutlineButton(stringResource(R.string.tor_bridges_save), { model.changeTorBridges(text) })
+}
+
+// ---------- the full test ----------
+
+/** The full test: what it does, how far it is, and what it showed about this internet. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TestBox(model: AppModel, onUsed: () -> Unit) {
+    val test = model.wayTest
+    val running = test?.running == true
+    OpenBox {
+        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(stringResource(R.string.test_hint), style = MaterialTheme.typography.bodySmall)
+            val off = model.status == VpnState.Status.Stopped
+            Text(stringResource(if (off) R.string.test_cost else R.string.test_disconnect), style = MaterialTheme.typography.bodySmall, color = if (off) Bridge.mutedForeground else Bridge.warning)
+            if (running) {
+                val total = test!!.tries.size
+                val done = test.tries.count { it.state !in GOING }
+                LinearProgressIndicator({ if (total == 0) 0f else done.toFloat() / total }, Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = Bridge.brand, trackColor = Bridge.muted)
+                Text(
+                    if (test.step == WayTest.Step.Hold) stringResource(R.string.test_holding) else stringResource(R.string.test_running, num(done), num(total)),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlineButton(stringResource(R.string.test_stop), { model.stopWayTest() }, Modifier.fillMaxWidth(), icon = Icons.X)
+            } else {
+                PrimaryButton(stringResource(if (test == null) R.string.test_start else R.string.test_again), { model.startWayTest() }, Modifier.fillMaxWidth(), icon = Icons.Gauge, enabled = off)
+            }
+            if (test != null) {
+                val good = test.tries.withIndex().filter { it.value.score > 0 }.sortedByDescending { it.value.score }
+                if (!running && good.isEmpty()) Text(stringResource(if (test.stopped) R.string.test_stopped else R.string.test_none), style = MaterialTheme.typography.bodySmall, color = Bridge.warning)
+                if (good.isNotEmpty()) {
+                    Text(stringResource(R.string.test_ways), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground)
+                    for ((i, w) in good.take(5)) TryRow(w, !running && i == test.best, !running) {
+                        model.useWay(w.hops)
+                        onUsed()
+                    }
+                }
+                if (!running && good.isNotEmpty()) {
+                    val v = test.verdict
+                    HorizontalDivider(color = Bridge.border)
+                    Text(stringResource(R.string.test_verdict), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.test_tunnels), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { v.tunnels.forEach { FitChip(it, Bridge.success) } }
+                    if (v.relays.isNotEmpty() || v.noRelayNeeded) {
+                        Text(stringResource(R.string.test_relays), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground)
+                        if (v.relays.isEmpty()) Text(stringResource(R.string.test_no_relay), style = MaterialTheme.typography.bodySmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { v.relays.forEach { FitChip(it.copy(nested = false), Bridge.success) } }
+                    }
+                    if (v.failed.isNotEmpty()) {
+                        Text(stringResource(R.string.test_failed), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { v.failed.forEach { FitChip(WayTest.Fit(it, null, false, 0.0), Bridge.destructive) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val GOING = setOf(WayTry.State.Waiting, WayTry.State.Connecting, WayTry.State.Measuring, WayTry.State.Holding)
+
+/** A number in the app's own digits. */
+@Composable
+private fun num(value: Int) = String.format(LocalConfiguration.current.locales[0], "%d", value)
+
+@Composable
+private fun mbps(value: Double) = stringResource(R.string.test_mbps, if (value >= 10) num(value.toInt()) else String.format(LocalConfiguration.current.locales[0], "%.1f", value))
+
+@Composable
+private fun FitChip(fit: WayTest.Fit, dot: Color) {
+    Row(Modifier.clip(CircleShape).background(Bridge.muted).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+        Spacer(Modifier.width(6.dp))
+        WayMark(fit.kind, 16.dp)
+        Spacer(Modifier.width(6.dp))
+        val extra = listOfNotNull(fit.mbps?.let { mbps(it) }, if (fit.nested) stringResource(R.string.test_nested) else null)
+        Text((listOf(fit.kind.label) + extra).joinToString(" · "), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun TryRow(w: WayTry, best: Boolean, usable: Boolean, onUse: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(ItemShape).background(if (best) TileOn else Bridge.muted).clickable(enabled = usable, onClick = onUse).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Marks(w.hops.map { it.kind })
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(chainName(w.hops) + if (best) " · ${stringResource(R.string.test_best)}" else "", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (best) Bridge.brand else Bridge.foreground)
+            val open = w.sites.count { it.state == SiteCheck.State.Ok }
+            val parts = listOfNotNull(w.mbps?.let { mbps(it) }, w.pingMs?.let { stringResource(R.string.delay_ms, it) })
+            Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            Text(stringResource(R.string.test_sites, num(open), num(w.sites.size)), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            Text(stringResource(if (w.udp) R.string.test_udp else R.string.test_no_udp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        w.exit?.let { RoundFlag(it, 20.dp) }
+        if (usable) {
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.test_use), style = MaterialTheme.typography.labelLarge, color = Bridge.brand)
+        }
+    }
+}
+
+/** The test's line on its tile: how far it is, or how the last one came out. */
+@Composable
+internal fun testLine(model: AppModel): String {
+    val test = model.wayTest ?: return stringResource(R.string.test_hint)
+    if (test.running) return stringResource(R.string.test_running, num(test.tries.count { it.state !in GOING }), num(test.tries.size))
+    val best = test.tries.getOrNull(test.best) ?: return stringResource(R.string.test_failed)
+    return stringResource(R.string.test_last, DateUtils.getRelativeTimeSpanString(test.finishedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(), chainName(best.hops))
+}

@@ -61,6 +61,8 @@ android {
             // Aether and Psiphon, for Free WARP (see .github/get-aether.sh), are programs too.
             keepDebugSymbols += "**/libaether.so"
             keepDebugSymbols += "**/libpsiphon.so"
+            // The other free ways (see .github/get-free.sh).
+            for (name in listOf("free", "hello", "tor", "lyrebird")) keepDebugSymbols += "**/lib$name.so"
         }
     }
 

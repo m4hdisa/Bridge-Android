@@ -179,7 +179,7 @@ GitHub Actions builds everything; see [`build.yml`](.github/workflows/build.yml)
 <summary><b>What it does, and building by hand</b></summary>
 
 1. builds sing-box's Android library (`libbox.aar`) from source, without the parts Bridge doesn't use (Tailscale, NaiveProxy, OpenVPN...), so each APK is much smaller;
-2. puts the official Xray build (`.github/get-xray.sh`), Aether's official Android build with its Psiphon client (`.github/get-aether.sh`) and Arman VPN's core (`.github/get-fox.sh`) for each processor type in the APK, checked against known hashes;
+2. puts the official Xray build (`.github/get-xray.sh`), Aether's official Android build with its Psiphon client (`.github/get-aether.sh`) Arman VPN's core (`.github/get-fox.sh`), and Bridge's own programs and Tor (`.github/get-free.sh`, needs Go) for each processor type in the APK, checked against known hashes;
 3. runs the unit tests and checks every generated config with `sing-box check` and `xray run -test`;
 4. builds one APK per processor type: `arm64-v8a`, `armeabi-v7a` and `x86_64` (the emulator test);
 5. starts a VLESS server and an Xray server (xhttp with REALITY) on the build machine, runs `ConnectTest` on an Android 14 emulator against them and through Free WARP, and keeps a screenshot of every page in English and Persian.
@@ -192,6 +192,7 @@ To build by hand with JDK 17 or newer, put `libbox.aar` in `app/libs/` and `geoi
 bash .github/get-xray.sh
 bash .github/get-aether.sh
 bash .github/get-fox.sh
+bash .github/get-free.sh
 gradle :app:assembleDebug
 ```
 
@@ -207,6 +208,9 @@ The APK includes these programs, all unmodified; their licenses are in it. Bridg
 - [Xray-core](https://github.com/XTLS/Xray-core) (MPL-2.0) runs the servers only it can.
 - [Aether](https://github.com/CluvexStudio/Aether) by CluvexStudio (AGPL-3.0), with [Psiphon](https://github.com/Psiphon-Labs/psiphon-tunnel-core) (GPL-3.0), runs Free WARP.
 - [Arman VPN](https://github.com/armanlife/arman-vpn-client)'s core by armanlife (GPL-3.0) runs Firefox VPN.
+- [Tor](https://gitlab.torproject.org/tpo/core/tor) and [lyrebird](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird), from the Tor Project's Tor Expert Bundle.
+
+Bridge's own programs in `native/` reach Opera's, VeePN's and VPN Gate's free services (built on [gVisor](https://gvisor.dev), Apache-2.0) and hide WARP's server name. Bridge is not made, sponsored or endorsed by Opera, VeePN, the VPN Gate project or the Tor Project.
 
 Also used:
 

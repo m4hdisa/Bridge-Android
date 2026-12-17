@@ -76,6 +76,96 @@ object Warp {
         H2(listOf("--masque", "--h2", "-4"), "MASQUE over HTTP/2"),
         H2_FRAGMENT(listOf("--masque", "--h2", "--fragment", "-4"), "HTTP/2 + fragment"),
         H2_IPV6(listOf("--masque", "--h2", "-6"), "HTTP/2 over IPv6"),
+
+        /** The server name is hidden from the firewall by Bridge's own relay (libhello.so, native/hello), so it doesn't depend on a clean name. */
+        H2_HIDDEN(listOf("--masque", "--h2", "-4"), "HTTP/2 with a hidden name"),
+        ;
+
+        /** Whether the firewall can read the server name in it: only then can that name be what it cut a tunnel for. */
+        val showsName get() = this != H2_HIDDEN
+
+        /** Whether it can start on a gateway from GATEWAYS: over TCP and IPv4. */
+        val takesGateway get() = this == H2 || this == H2_FRAGMENT || this == H2_HIDDEN
+    }
+
+    /**
+     * Cloudflare's addresses that carry WARP over HTTP/2 on port 443, checked one by one for Bridge
+     * on Windows (WARP_GATEWAYS). Each tunnel gets one of its own: the firewall chokes an address
+     * that carries several, and Aether's scan finds the same few every time.
+     */
+    val GATEWAYS: List<String> = listOf(
+        4, 31, 33, 35, 36, 37, 48, 49, 53, 54, 58, 60, 63, 64, 65, 69, 71, 72, 74, 75, 77, 79, 80, 82, 86, 89, 109, 114, 116, 120, 123, 124, 125, 127, 131, 135, 137, 141, 145,
+        147, 169, 172, 175, 176, 178, 183, 184, 186, 192, 195, 197, 198, 202, 203, 204, 205, 206, 207, 213, 216, 219, 226, 227, 230, 231, 232, 233, 234, 239, 240, 241, 244, 245, 250,
+    ).map { "162.159.198.$it" } + listOf(34..39, 41..79, 81..162, 164..254).flatMap { r -> r.map { "162.159.199.$it" } }
+
+    /** A gateway isn't given to another tunnel for this long, while others are left. */
+    private const val GATEWAY_REST_MS = 30 * 60 * 1000L
+    private val gatewaysUsed = HashMap<String, Long>()
+
+    /** A gateway no other tunnel used lately. */
+    @Synchronized
+    fun takeGateway(now: Long = System.currentTimeMillis(), used: MutableMap<String, Long> = gatewaysUsed): String {
+        val rested = GATEWAYS.filter { ip -> used[ip]?.let { now - it >= GATEWAY_REST_MS } ?: true }
+        val ip = rested.ifEmpty { GATEWAYS }.random()
+        used[ip] = now
+        return "$ip:443"
+    }
+
+    /**
+     * The way that worked on each network, by a code for the network (see NetworkCode): the next
+     * connect there tries it first, alone. Kept once a connection lasted a minute, dropped when it
+     * fails or is cut early. The newest MAX networks only.
+     */
+    data class Way(val method: Method, val gateway: String?, val style: Int = 0)
+
+    object KnownWays {
+        private const val MAX = 12
+
+        fun read(text: String?): LinkedHashMap<String, Way> {
+            val all = LinkedHashMap<String, Way>()
+            val a = runCatching { org.json.JSONArray(text) }.getOrNull() ?: return all
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                val method = Method.entries.firstOrNull { it.name == o.optString("method") } ?: continue
+                val gateway = o.optString("gateway").ifEmpty { null }
+                if (gateway != null && !isGateway(gateway)) continue
+                all[o.optString("network")] = Way(method, gateway, o.optInt("style"))
+            }
+            return all
+        }
+
+        fun write(all: Map<String, Way>): String = org.json.JSONArray(
+            all.entries.toList().takeLast(MAX).map { (code, w) ->
+                org.json.JSONObject().put("network", code).put("method", w.method.name).put("gateway", w.gateway ?: "").put("style", w.style)
+            },
+        ).toString()
+
+        /** With `way` for this network, as the newest; null takes it out. */
+        fun with(text: String?, network: String, way: Way?): String = write(read(text).apply { remove(network); if (way != null) put(network, way) })
+    }
+
+    /** A connection this old says its way works on this network. */
+    const val WAY_PROVEN_MS = 60_000L
+
+    /** How long a tunnel gets on a gateway of its own before the next one, and finally Aether's scan. */
+    const val OWN_GATEWAY_MS = 10_000L
+
+    /** A real request has to get through WARP this soon after it connected, or Bridge tries something else (WARP_CARRY_MS on Windows). */
+    const val CARRY_MS = 15_000L
+
+    /** How long an exit in Germany gets when it only stands in for WARP alone. */
+    const val STAND_IN_MS = 30_000L
+
+    /** WARP alone went silent this often lately: then it isn't what goes first. */
+    const val DEATHS_TO_AVOID = 2
+    const val DEATHS_WINDOW_MS = 10 * 60 * 1000L
+
+    /** Psiphon by itself, run by Aether: straight, or through the tunnel on `through`. */
+    fun psiphonArgs(port: Int, bin: String, data: String, region: String, through: Int?): List<String> = buildList {
+        addAll(listOf("--psiphon-only", "--bind", "127.0.0.1:$port"))
+        through?.let { addAll(listOf("--upstream", "socks5://127.0.0.1:$it")) }
+        addAll(listOf("--psiphon-bin", bin, "--psiphon-dir", data, "--config", "$data.toml"))
+        if (region.isNotEmpty()) addAll(listOf("--psiphon-region", region))
     }
 
     // Two hops (WARP in WARP) are gone: from Iran they still mostly got an Iranian exit, and a
@@ -87,7 +177,7 @@ object Warp {
     class Handoff(val bin: String, val region: String)
 
     /** One attempt's command line. Every question Aether could ask has a flag here, so it never waits for input. */
-    fun args(method: Method, port: Int, configFile: String, psiphon: Psiphon? = null, peer: String? = null, sni: String = MASQUE_SNIS[0], handoff: Handoff? = null): List<String> = buildList {
+    fun args(method: Method, port: Int, configFile: String, psiphon: Psiphon? = null, peer: String? = null, sni: String = MASQUE_SNIS[0], handoff: Handoff? = null, through: Int? = null, fresh: Boolean = false): List<String> = buildList {
         addAll(method.args)
         // The server name in MASQUE's ClientHello (see MASQUE_SNIS).
         addAll(listOf("--masque-sni", sni))
@@ -96,7 +186,8 @@ object Warp {
         // Stop at the first gateway that passes real traffic.
         add("--scan")
         add("turbo")
-        add("--quick-reconnect")
+        // The last working gateway is one file shared by every way; a tunnel beside another one finds its own.
+        add(if (fresh) "--no-quick-reconnect" else "--quick-reconnect")
         add("--bind")
         add("127.0.0.1:$port")
         add("--config")
@@ -109,6 +200,8 @@ object Warp {
         // this line by QUIC connection migration, so only HTTP/3 can. Aether then refuses an exit
         // anywhere else by itself.
         if (handoff != null && method == Method.H3 && psiphon == null) addAll(listOf("--handshake-via", handoff.region, "--psiphon-bin", handoff.bin))
+        // The whole tunnel through a local SOCKS port: another tunnel, or the relay that hides the name.
+        if (through != null) addAll(listOf("--upstream", "socks5://127.0.0.1:$through"))
     }
 
     /** Creates the account once, before parallel attempts would each try to make their own. `upstream` is a socks5:// URL. */
@@ -241,6 +334,12 @@ object Warp {
      * it: over IPv4 the firewall may know that name, let its tunnel win the race and then cut it.
      */
     val IPV6_NAME_METHODS = listOf(Method.H3, Method.H2_IPV6)
+
+    /** The finder while connected: fewer tunnels at once, and it gives up after this many names without one, for a long while: then it is the network, not the names. */
+    const val BACKGROUND_PARALLEL = 2
+    const val BACKGROUND_SCREEN = 4
+    const val HOPELESS_AFTER = 6
+    const val HOPELESS_WAIT_MS = 3 * 60 * 60 * 1000L
 
     /** The quick TLS check: how long a name gets, and how many at once (a handshake that works takes well under a second). */
     const val SCREEN_MS = 4_000

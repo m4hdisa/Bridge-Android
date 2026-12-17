@@ -295,8 +295,9 @@ class FoxCore private constructor(context: Context) {
      * Turns the proxy on in `country` (empty: Mozilla's recommended one) and returns its local
      * SOCKS port once a request gets through it.
      */
-    fun connect(country: String, cancelled: () -> Boolean): Int {
+    fun connect(country: String, through: Int? = null, cancelled: () -> Boolean): Int {
         if (accounts().none { it.ready }) throw FoxException(R.string.fox_sign_in_first, "Sign in to Firefox VPN first")
+        setThrough(through)
         api("POST", "/api/location", JSONObject().put("country", country))
         api("POST", "/api/power", JSONObject().put("on", true))
         val deadline = System.currentTimeMillis() + CONNECT_MS
@@ -316,6 +317,20 @@ class FoxCore private constructor(context: Context) {
             Thread.sleep(1_500)
         }
         throw FoxException(R.string.fox_could_not_connect, "Firefox VPN did not connect in time")
+    }
+
+    /** Sends everything the core dials through the local SOCKS proxy on `port` (another tunnel), or straight out again without one. As on Windows (setThrough in firefox.ts). */
+    private fun setThrough(port: Int?) {
+        val config = json(api("GET", "/api/settings")).optJSONObject("config")
+        val network = config?.optJSONObject("network")
+        if (network == null) {
+            if (port != null) throw IOException("this Firefox VPN core can't run inside another tunnel")
+            return
+        }
+        val address = port?.let { "127.0.0.1:$it" }.orEmpty()
+        if (network.optBoolean("upstream_proxy_enabled") == (port != null) && (port == null || network.optString("upstream_proxy") == address)) return
+        network.put("upstream_proxy_enabled", port != null).put("upstream_proxy", address)
+        api("PUT", "/api/settings", JSONObject().put("config", config))
     }
 
     /** Turns the proxy off; the core keeps running for the Servers page. */

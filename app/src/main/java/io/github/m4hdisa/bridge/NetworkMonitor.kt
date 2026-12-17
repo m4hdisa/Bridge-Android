@@ -13,6 +13,29 @@ import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
 
 /**
+ * A short code for the internet connection in use, so Bridge can remember what works on each: from
+ * the kind of network, its router or the mobile operator. Only a hash is kept, never the network's
+ * name, which Android would want the location permission for. Null when there is no network.
+ */
+object NetworkCode {
+    fun of(context: Context): String? = runCatching {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        // Bridge is left out of its own VPN, so this is the real network, connected or not.
+        val network = connectivity.activeNetwork ?: return null
+        val caps = connectivity.getNetworkCapabilities(network) ?: return null
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            val operator = context.getSystemService(android.telephony.TelephonyManager::class.java)?.networkOperator
+            return code("mobile|$operator")
+        }
+        val link = connectivity.getLinkProperties(network) ?: return null
+        val router = link.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress }.sorted()
+        code("fixed|$router|${link.dnsServers.map { it.hostAddress }}|${link.domains}")
+    }.getOrNull()
+
+    private fun code(id: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
+}
+
+/**
  * Tells sing-box which real network (Wi-Fi or mobile data) is in use, so its own connections
  * leave through it and it reconnects when the phone switches. The VPN's own network doesn't
  * count: since Android 9 the plain default-network callback would report it, so newer

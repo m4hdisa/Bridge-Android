@@ -22,7 +22,7 @@ class WarpTest {
     private fun input(servers: List<Pair<String, ParsedLink>>, selected: String, warpPort: Int? = null, fakeIp: Boolean = true) = BoxInput(
         servers, selected, servers.map { it.first }, true, File("build/rules").absolutePath.replace('\\', '/'),
         null, LocalAccess(9090, "", "secret"), LocalAccess(2080, "user", "pass"),
-        warpPort = warpPort, fakeIp = fakeIp, cachePath = File("build/cache.db").absolutePath.replace('\\', '/'),
+        wayPort = warpPort, fakeIp = fakeIp, cachePath = File("build/cache.db").absolutePath.replace('\\', '/'),
     )
 
     @Test

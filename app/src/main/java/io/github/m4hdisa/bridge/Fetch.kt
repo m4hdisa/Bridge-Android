@@ -64,6 +64,12 @@ object Clash {
         }
     }
 
+    /** What passed since sing-box started, in bytes: up, then down. Null when it doesn't answer. */
+    fun totals(access: LocalAccess): Pair<Long, Long>? = runCatching {
+        val o = JSONObject(call(access, "GET", "/connections").second)
+        if (!o.has("downloadTotal")) null else o.getLong("uploadTotal") to o.getLong("downloadTotal")
+    }.getOrNull()
+
     /** The outbound tag traffic goes through now, looking inside Auto. */
     fun current(access: LocalAccess): String? = try {
         val now = JSONObject(call(access, "GET", "/proxies/proxy").second).optString("now")

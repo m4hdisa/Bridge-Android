@@ -88,6 +88,7 @@ import io.github.m4hdisa.bridge.Pings
 import io.github.m4hdisa.bridge.Server
 import io.github.m4hdisa.bridge.Subscription
 import io.github.m4hdisa.bridge.Warp
+import io.github.m4hdisa.bridge.Ways
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -131,6 +132,8 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     // Free WARP's and Firefox VPN's boxes open in place, like a section of configs: "warp", "fox" or none.
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var signingIn by remember { mutableStateOf(false) }
+    var pick by remember { mutableStateOf<WayPick?>(null) }
+    val moreOn = model.waySelected && !model.warpSelected && !model.foxSelected
     val tabs = buildList {
         add(TAB_ALL)
         addAll(subscriptions.filter { s -> servers.any { it.subscription == s.id } || s.id in model.updating }.map { it.id })
@@ -191,7 +194,7 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
                     onWarp = {
                         // The first tap puts Free WARP in use and opens it; later taps open and close it.
                         if (!model.warpSelected) {
-                            model.select(Warp.ID)
+                            model.pickWay(Warp.ID)
                             open = "warp"
                         } else {
                             open = if (open == "warp") null else "warp"
@@ -216,6 +219,24 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
             if (model.foxAvailable) {
                 item(key = "fox") {
                     AnimatedVisibility(open == "fox", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { FoxBox(model) { signingIn = true } }
+                }
+            }
+            if (Ways.FREE.any { it in model.ways }) {
+                item(key = "ways-tile") {
+                    Row(Modifier.padding(vertical = 4.dp)) {
+                        SmartTile(moreOn, { val on = Ways.kindOf(model.selected)?.takeIf { moreOn }; if (on != null) WayMark(on, 24.dp) else Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, if (moreOn) wayTitle(model) else stringResource(R.string.ways_more), if (moreOn) wayLine(model) else stringResource(R.string.ways_more_line), { open = if (open == "ways") null else "ways" }, open == "ways", Modifier.fillMaxWidth())
+                    }
+                }
+                item(key = "ways") {
+                    AnimatedVisibility(open == "ways", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { WaysBox(model) { pick = it } }
+                }
+                item(key = "test-tile") {
+                    Row(Modifier.padding(top = 4.dp, bottom = 8.dp)) {
+                        SmartTile(false, { Icon(Icons.Gauge, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.test_title), testLine(model), { open = if (open == "test") null else "test" }, open == "test", Modifier.fillMaxWidth())
+                    }
+                }
+                item(key = "test") {
+                    AnimatedVisibility(open == "test", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { TestBox(model, onPicked) }
                 }
             }
             if (servers.isEmpty() && subscriptions.isEmpty()) {
@@ -273,6 +294,7 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
         }
     }
 
+    WaySheet(model, pick) { pick = it }
     qr?.let { server -> QrDialog(server.link, server.name) { qr = null } }
     if (signingIn) {
         // Opened all the way, so the buttons show above the keyboard at once.
