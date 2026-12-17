@@ -374,7 +374,7 @@ fun ConnectKey(
     modifier: Modifier = Modifier,
     side: Dp = 224.dp,
     icon: ImageVector = Icons.Power,
-    note: String? = null,
+    note: (@Composable () -> String)? = null,
 ) {
     // Everything scales with the room the page has.
     val k = side.value / 224f
@@ -464,10 +464,16 @@ fun ConnectKey(
             Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = (15 * k).sp, lineHeight = (19 * k).sp), color = ink, maxLines = 1)
             if (note != null) {
                 Spacer(Modifier.height(3.dp * k))
-                Text(note, style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono, fontSize = (13 * k).sp, lineHeight = (16 * k).sp), color = ink.copy(alpha = 0.85f), maxLines = 1)
+                KeyNote(note, k, ink.copy(alpha = 0.85f))
             }
         }
     }
+}
+
+/** The clock under the button's label: it changes every second, and only this is composed again for it. */
+@Composable
+private fun KeyNote(note: @Composable () -> String, k: Float, color: Color) {
+    Text(note(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono, fontSize = (13 * k).sp, lineHeight = (16 * k).sp), color = color, maxLines = 1)
 }
 
 /** A thin line of progress under the top of a page while something runs. */

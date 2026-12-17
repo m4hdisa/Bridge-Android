@@ -110,7 +110,7 @@ fun HomeScreen(model: AppModel, onConnect: () -> Unit, onOpenServers: () -> Unit
                     onClick = if (adding) onAdd else onConnect,
                     side = min(maxHeight, 224.dp).coerceAtLeast(96.dp),
                     icon = if (adding) Icons.Plus else Icons.Power,
-                    note = if (status == VpnState.Status.Running) elapsed(model.connectedAt) else null,
+                    note = if (status == VpnState.Status.Running) ({ elapsed(model.connectedAt) }) else null,
                 )
             }
             ConnectionCard(model, canConnect, mapHeight)
@@ -236,7 +236,7 @@ private fun ConnectionCard(model: AppModel, canConnect: Boolean, mapHeight: Dp) 
             }
         }
         HorizontalDivider(color = Bridge.border)
-        Meters(model.traffic, running)
+        Meters(model, running)
     }
 }
 
@@ -296,7 +296,9 @@ private fun androidx.compose.foundation.layout.RowScope.ExitDetails(model: AppMo
 }
 
 @Composable
-private fun Meters(t: Traffic, running: Boolean) {
+private fun Meters(model: AppModel, running: Boolean) {
+    // Read here and not by the card: it changes every second, and the map needn't be composed again for it.
+    val t = model.traffic
     val context = LocalContext.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Meter(Icons.ArrowDown, stringResource(R.string.speed_down), if (running) rate(t.down) else "-", running, Modifier.weight(1f))
