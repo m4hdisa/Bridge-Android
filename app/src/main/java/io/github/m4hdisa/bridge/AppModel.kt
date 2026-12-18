@@ -285,6 +285,23 @@ class AppModel(context: Context) {
 
     fun readBackground() {
         backgroundAllowed = KeepUp.isAllowed(app)
+        if (backgroundAllowed && backgroundPrompt) closeBackgroundPrompt()
+    }
+
+    /** The question about running in the background, shown once on the first opening after install. */
+    var backgroundPrompt by mutableStateOf(false)
+        private set
+
+    fun offerBackground() {
+        if (store.backgroundAsked) return
+        if (KeepUp.isAllowed(app)) { store.backgroundAsked = true; return }
+        backgroundPrompt = true
+    }
+
+    /** Asked only once, whatever the answer. */
+    fun closeBackgroundPrompt() {
+        store.backgroundAsked = true
+        backgroundPrompt = false
     }
 
     /**
@@ -726,7 +743,13 @@ class AppModel(context: Context) {
     /** Offers the channel once, a little after Bridge opens, so it doesn't get in the way of what the user opened it for. */
     fun offerTelegramSoon() {
         if (store.telegramAsked) return
-        main.postDelayed({ if (!store.telegramAsked) telegramInvite = true }, TELEGRAM_AFTER_MS)
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (store.telegramAsked) return
+                // Never over the background question: it waits until that is answered.
+                if (backgroundPrompt) main.postDelayed(this, 5_000) else telegramInvite = true
+            }
+        }, TELEGRAM_AFTER_MS)
     }
 
     /** It is asked only once, whatever the answer. */

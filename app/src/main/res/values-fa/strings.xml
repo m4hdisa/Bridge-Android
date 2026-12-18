@@ -462,5 +462,7 @@
     <string name="background_on">اجازه دارد: صرفه‌جویی باتری کاری به Bridge ندارد</string>
     <string name="background_off">هنوز اجازه ندارد: بعد از بستن برنامه، گوشی ممکن است اتصال را قطع کند</string>
     <string name="background_cut">گوشی Bridge را وقتی وصل بود بست. اجازه بدهید در پس‌زمینه اجرا شود تا دوباره پیش نیاید.</string>
+    <string name="background_prompt_text">برای این‌که با بستن Bridge اتصال قطع نشود، اجازه دهید در پس‌زمینه اجرا شود: در صفحه‌ای که باز می‌شود «باتری» را بزنید و «بدون محدودیت» را انتخاب کنید (در بعضی گوشی‌ها: «بهینه‌سازی باتری» و بعد «بهینه نشود»).</string>
+    <string name="background_later">بعداً</string>
     <string name="background_allow">اجازه می‌دهم</string>
 </resources>

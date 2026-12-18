@@ -1,6 +1,5 @@
 package io.github.m4hdisa.bridge
 
-import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -39,15 +38,14 @@ object KeepUp {
     fun isAllowed(context: Context): Boolean =
         runCatching { context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
 
-    /** Android's own question; when Bridge is allowed already, its page in the phone's settings, where that can be changed. */
-    @SuppressLint("BatteryLife")
+    /**
+     * Bridge's page in the phone's settings, where Battery can be set to Unrestricted; the battery
+     * saver's own list where a phone has no such page. Bridge doesn't ask Android's direct question
+     * (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS): Google Play Protect counts that permission against an app.
+     */
     fun ask(context: Context) {
         val self = Uri.parse("package:${context.packageName}")
-        val pages = if (isAllowed(context)) {
-            listOf(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))
-        } else {
-            listOf(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, self), Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))
-        }
+        val pages = listOf(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self), Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         // Some phones leave one of these out.
         pages.any { page -> runCatching { context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
     }

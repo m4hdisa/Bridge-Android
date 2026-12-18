@@ -62,6 +62,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import io.github.m4hdisa.bridge.ui.AddServersSheetContent
 import io.github.m4hdisa.bridge.ui.AppsPage
+import io.github.m4hdisa.bridge.ui.BackgroundPrompt
 import io.github.m4hdisa.bridge.ui.Bridge
 import io.github.m4hdisa.bridge.ui.BridgeTheme
 import io.github.m4hdisa.bridge.ui.BusyBar
@@ -136,6 +137,7 @@ class MainActivity : AppCompatActivity() {
             handleIncoming(intent)
             model.updateSubscriptions(onlyStale = true)
             model.checkForUpdate()
+            model.offerBackground()
             model.offerTelegramSoon()
         }
     }
@@ -267,6 +269,7 @@ private fun BridgeApp(model: AppModel, page: Screen, onPage: (Screen) -> Unit, o
         }
     }
     if (model.updateSheet) UpdateSheet(model)
+    BackgroundPrompt(model)
     TelegramInvite(model)
     if (enterDialog) {
         EnterLinkDialog(onAdd = {

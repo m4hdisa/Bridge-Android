@@ -153,6 +153,11 @@ class Store(context: Context) {
         set(value) = prefs.edit().putBoolean("pro", value).apply()
 
     /** The Telegram channel was offered once (see TelegramInvite); it is not offered again. */
+    /** The background question shown once after Bridge is installed (or updated to 0.6.1). */
+    var backgroundAsked: Boolean
+        get() = prefs.getBoolean("backgroundAsked", false)
+        set(value) = prefs.edit().putBoolean("backgroundAsked", value).apply()
+
     var telegramAsked: Boolean
         get() = prefs.getBoolean("telegramAsked", false)
         set(value) = prefs.edit().putBoolean("telegramAsked", value).apply()
