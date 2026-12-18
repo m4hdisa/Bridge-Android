@@ -351,6 +351,8 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
      */
     private fun watchWay(clash: LocalAccess, way: Tunnels.Result, spares: List<Int>) {
         val recovery = recovery
+        // WARP and Firefox VPN by themselves keep the shorter wait, as on Windows.
+        recovery.failFor = if (way.hops.size == 1 && way.hops[0].kind in setOf(WayKind.Warp, WayKind.Firefox)) WarpRecovery.FAIL_FOR_MS else WarpRecovery.WAY_FAIL_FOR_MS
         val runner = way.warp
         // sing-box's outbounds for Free WARP, and the port each leads to.
         val slots = listOf(BoxConfig.WARP_TAG to way.port) + spares.mapIndexed { i, port -> BoxConfig.warpSpareTag(i) to port }

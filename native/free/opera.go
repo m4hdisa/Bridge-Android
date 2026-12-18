@@ -149,15 +149,31 @@ func (o *Opera) Locations(ctx context.Context) ([]Location, error) {
 	if err := o.call(ctx, "geo_list", map[string]string{"device_id": sha1Hex(o.guest.DeviceID)}, &r); err != nil {
 		return nil, err
 	}
-	places := make([]Location, 0, len(r.Geos))
+	places := make([]Location, 0, len(operaNames))
+	listed := map[string]bool{}
 	for _, g := range r.Geos {
 		name := operaNames[g.Code]
 		if name == "" {
 			name = g.Country
 		}
+		listed[g.Code] = true
 		places = append(places, Location{Code: g.Code, Name: name})
 	}
+	// A region leaves the list for the moments it has no free server for new guests, sometimes all of
+	// them at once, and is back seconds or minutes later (measured). It is still a region.
+	for _, code := range []string{"AM", "AS", "EU"} {
+		if !listed[code] {
+			places = append(places, Location{Code: code, Name: operaNames[code]})
+		}
+	}
 	return places, nil
+}
+
+// Renew gives a server this guest's present sign-in. Opera's servers take any guest, also the ones its
+// list doesn't name now.
+func (o *Opera) Renew(s Server) Server {
+	s.User, s.Password = sha1Hex(o.guest.DeviceID), o.guest.DevicePassword
+	return s
 }
 
 func (o *Opera) Servers(ctx context.Context, region string) ([]Server, error) {

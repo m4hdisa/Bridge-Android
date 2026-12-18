@@ -142,27 +142,43 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         return knownPlaces(kind)
     }
 
+    /**
+     * `patient` (see native/free): the network is asked again for a while when it has no server to give.
+     * Without it that counts as signing in not working from here, and Tor is tried for it. As on Windows (ways.ts).
+     */
     fun openNetwork(kind: WayKind, location: String, o: Options): Opened = try {
-        startNetwork(kind, location, o, null)
+        startNetwork(kind, location, o, null, patient = o.through != null || !installed(WayKind.Tor))
     } catch (e: SignInFailed) {
         if (o.through != null || o.cancelled() || !installed(WayKind.Tor)) throw e
-        // Only signing in is blocked: do that one thing through Tor, then go straight to the servers.
-        note("${kind.label}: its sign-in is blocked on this network (${e.message}), so Bridge signs in through Tor")
+        // Only signing in fails from here: do that one thing through Tor, then go straight to the servers.
+        // Opera's API tells Iranian addresses it has no server, whatever the hour; its servers take them.
+        note("${kind.label}: signing in from this network gives no server (${e.message}), so Bridge signs in through Tor")
         o.progress(R.string.progress_sign_in_tor, kind.label)
-        val tor = openTor("", Options(apart = "sign-in-${kind.id}", cancelled = o.cancelled))
-        try {
-            startNetwork(kind, location, o, tor.port)
-        } finally {
-            tor.stop()
+        val tor = try {
+            openTor("", Options(apart = "sign-in-${kind.id}", cancelled = o.cancelled))
+        } catch (why: IOException) {
+            if (o.cancelled()) throw why
+            note("${kind.label}: Tor didn't open either (${why.message}), so Bridge goes on asking from here")
+            null
+        }
+        if (tor == null) {
+            startNetwork(kind, location, o, null, patient = true)
+        } else {
+            try {
+                startNetwork(kind, location, o, tor.port, patient = true)
+            } finally {
+                tor.stop()
+            }
         }
     }
 
-    private fun startNetwork(kind: WayKind, location: String, o: Options, signInThrough: Int?): Opened {
+    private fun startNetwork(kind: WayKind, location: String, o: Options, signInThrough: Int?, patient: Boolean): Opened {
         val port = Programs.freePort()
         val args = buildList {
             addAll(listOf(kind.id, "--bind", "127.0.0.1:$port", "--dir", dir.path))
             if (location.isNotEmpty()) addAll(listOf("--region", location))
             o.through?.let { addAll(listOf("--upstream", "127.0.0.1:$it")) }
+            if (patient) add("--patient")
             signInThrough?.let { addAll(listOf("--api-proxy", "127.0.0.1:$it")) }
         }
         val said = LinkedBlockingQueue<Any>()

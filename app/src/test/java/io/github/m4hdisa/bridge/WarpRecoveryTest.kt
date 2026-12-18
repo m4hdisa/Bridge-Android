@@ -48,6 +48,15 @@ class WarpRecoveryTest {
     }
 
     @Test
+    fun `the free ways other than WARP alone wait 22 seconds`() {
+        val r = WarpRecovery().apply { failFor = WarpRecovery.WAY_FAIL_FOR_MS }
+        assertFalse(r.afterCheck(false, 0, up))
+        assertFalse(r.afterCheck(false, 15_000, up))
+        assertFalse(r.afterCheck(false, 20_000, up))
+        assertTrue(r.afterCheck(false, 25_000, up))
+    }
+
+    @Test
     fun `after the phone slept two failed checks in a row are enough`() {
         val r = WarpRecovery()
         assertFalse(r.afterCheck(false, 0, up, slept = true))

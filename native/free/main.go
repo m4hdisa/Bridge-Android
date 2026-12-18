@@ -86,6 +86,7 @@ func main() {
 	region := fs.String("region", "", "one location; empty tries all of them")
 	list := fs.Bool("locations", false, "only list the locations")
 	apiProxy := fs.String("api-proxy", "", "local SOCKS5 address to sign in through, when the API is blocked here")
+	patient := fs.Bool("patient", false, "ask again for a while when the network has no server to give")
 	upstream := fs.String("upstream", "", "local SOCKS5 address that everything goes out through (another tunnel)")
 	lyrebird := fs.String("lyrebird", "", "lyrebird.exe, for testing Tor bridges and for the obfs4 way into Riseup")
 	file := fs.String("file", "", "bridge lines to test, one per line")
@@ -141,6 +142,7 @@ func main() {
 		os.Exit(2)
 	}
 	pool := newPool(network, *region, filepath.Join(*dir, kind+".json"), route)
+	pool.patient, pool.proxied = *patient, *apiProxy != ""
 
 	if *list {
 		c, cancel := context.WithTimeout(ctx, 40*time.Second)
