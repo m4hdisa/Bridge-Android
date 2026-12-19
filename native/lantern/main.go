@@ -85,6 +85,8 @@ func main() {
 	data := flag.String("data", "", "data folder (Lantern's settings and its device id)")
 	country := flag.String("country", "", "two-letter country to leave from; empty lets Lantern pick")
 	list := flag.Bool("list", false, "print the countries on offer and stop")
+	iface := flag.String("iface", "", "Android: the phone's real network interface (sing-box may not look it up itself)")
+	ifaceIndex := flag.Int("iface-index", 0, "Android: that interface's index")
 	connectFor := flag.Duration("timeout", 3*time.Minute, "how long to wait for a first connection")
 	flag.Parse()
 	if *data == "" {
@@ -110,7 +112,8 @@ func main() {
 		id = deviceid.Get(*data)
 	}
 	be, err := backend.NewLocalBackend(ctx, backend.Options{
-		DeviceID: id,
+		DeviceID:          id,
+		PlatformInterface: newPlatform(*iface, *ifaceIndex),
 		DataDir:  *data,
 		LogDir:   logs,
 		LogLevel: "info",

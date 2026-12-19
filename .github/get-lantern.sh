@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Lantern's own client core (github.com/getlantern/radiance, GPL-3.0) at a pinned commit, with
-# Bridge's native/lantern/main.go as its main, as a local SOCKS/HTTP proxy for each Android ABI:
+# Bridge's native/lantern as its main, as a local SOCKS/HTTP proxy for each Android ABI:
 # lantern-out/<abi>/liblantern.so. Radiance itself is unmodified; the novpn tag means it opens no
 # VPN of its own. As on Windows (scripts/fetch-core.mjs in bridge-app). Radiance's DNS code
 # (outline-sdk) needs cgo on Android, and a part of it is C++, so each ABI is built with the NDK's compilers.
@@ -16,7 +16,7 @@ work=$(mktemp -d)
 git clone -q https://github.com/getlantern/radiance.git "$work/radiance"
 git -C "$work/radiance" checkout -q "$commit"
 mkdir -p "$work/radiance/cmd/bridge-lantern"
-cp native/lantern/main.go "$work/radiance/cmd/bridge-lantern/main.go"
+cp native/lantern/*.go "$work/radiance/cmd/bridge-lantern/"
 while read -r abi arch clang; do
   mkdir -p "$out/$abi"
   (cd "$work/radiance" && CGO_ENABLED=1 GOOS=android GOARCH=$arch GOARM=7 CC="$bin/$clang" CXX="$bin/$clang++" \
@@ -30,7 +30,7 @@ cp "$work/radiance/LICENSE" "$out/LICENSE-GPL-3.0.txt"
 cat > "$out/LANTERN-SOURCE.txt" <<NOTE
 liblantern.so: Lantern's client core radiance (github.com/getlantern/radiance, GPL-3.0, license text in
   LICENSE-GPL-3.0.txt), commit $commit, unmodified, built with the novpn tag and a small main of Bridge's
-  own (native/lantern/main.go in Bridge, GPL-3.0-or-later).
+  own (native/lantern in Bridge, GPL-3.0-or-later).
 Lantern is a trademark of Brave New Software Project, Inc. Not made, owned, sponsored or endorsed by Lantern.
 NOTE
 rm -rf "$work"

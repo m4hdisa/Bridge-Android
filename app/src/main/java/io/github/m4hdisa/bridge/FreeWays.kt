@@ -1,12 +1,15 @@
 package io.github.m4hdisa.bridge
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
@@ -224,8 +227,25 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     private fun runLantern(args: List<String>, onLine: (String) -> Unit): Process? = synchronized(LANTERN_LOCK) {
         if (lantern?.let { Programs.exitCode(it) == null } == true) return null
         lanternDir.mkdirs()
-        run(listOf(lanternExe.path) + args + listOf("--data", lanternDir.path), onLine = onLine).also { lantern = it }
+        run(listOf(lanternExe.path) + args + listOf("--data", lanternDir.path) + realNetwork(), onLine = onLine).also { lantern = it }
     }
+
+    /**
+     * The phone's real network (Wi-Fi or mobile data) for Lantern's core: Android doesn't let its
+     * sing-box look it up (netlink), so Bridge tells it. Bridge is left out of its own VPN, so the
+     * active network is the real one; when it isn't, the first network with internet that isn't a VPN.
+     */
+    private fun realNetwork(): List<String> = runCatching {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        fun real(n: android.net.Network) = connectivity.getNetworkCapabilities(n)?.let {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } == true
+        @Suppress("DEPRECATION")
+        val network = connectivity.activeNetwork?.takeIf { real(it) } ?: connectivity.allNetworks.firstOrNull { real(it) } ?: return emptyList()
+        val name = connectivity.getLinkProperties(network)?.interfaceName ?: return emptyList()
+        val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull() ?: 0
+        listOf("--iface", name, "--iface-index", "$index")
+    }.getOrDefault(emptyList())
 
     private fun findLanternPlaces(): List<FreePlace> {
         val p = runLantern(listOf("--list", "--timeout", "90s")) { line -> if (!lanternPlaces(line)) note("[lantern] ${line.take(300)}") } ?: return knownPlaces(WayKind.Lantern)
