@@ -24,11 +24,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/getlantern/radiance/backend"
+	"github.com/getlantern/radiance/common/deviceid"
 	"github.com/getlantern/radiance/common/env"
 	"github.com/getlantern/radiance/servers"
 )
@@ -100,7 +102,15 @@ func main() {
 		stop()
 	}()
 
+	// On a computer radiance keeps a device id of its own in the data folder. On Android it expects the
+	// app to give one, and without it Lantern refuses every request ("request missing Device ID"), so
+	// Bridge gives the same kind: one random id, made once and kept in the data folder.
+	id := ""
+	if runtime.GOOS == "android" {
+		id = deviceid.Get(*data)
+	}
 	be, err := backend.NewLocalBackend(ctx, backend.Options{
+		DeviceID: id,
 		DataDir:  *data,
 		LogDir:   logs,
 		LogLevel: "info",
