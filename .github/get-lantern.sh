@@ -6,7 +6,9 @@
 # (outline-sdk) needs cgo on Android, so each ABI is built with the NDK's compiler.
 set -euo pipefail
 commit=${RADIANCE_COMMIT:?}
-tags=novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme
+# On Android radiance links sing-box's libbox, which reaches into Go's runtime: it needs the same
+# link settings as the sing-box library this app builds (see build.yml).
+tags=novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,badlinkname,tfogo_checklinkname0
 root=$(pwd)
 out=$root/lantern-out
 bin=${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -18,7 +20,7 @@ cp native/lantern/main.go "$work/radiance/cmd/bridge-lantern/main.go"
 while read -r abi arch clang; do
   mkdir -p "$out/$abi"
   (cd "$work/radiance" && CGO_ENABLED=1 GOOS=android GOARCH=$arch GOARM=7 CC="$bin/$clang" \
-    go build -tags "$tags" -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "$out/$abi/liblantern.so" ./cmd/bridge-lantern)
+    go build -tags "$tags" -trimpath -buildvcs=false -ldflags "-checklinkname=0 -s -w -buildid=" -o "$out/$abi/liblantern.so" ./cmd/bridge-lantern)
 done <<LIST
 arm64-v8a arm64 aarch64-linux-android24-clang
 armeabi-v7a arm armv7a-linux-androideabi24-clang
