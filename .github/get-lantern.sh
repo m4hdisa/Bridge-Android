@@ -3,7 +3,7 @@
 # Bridge's native/lantern/main.go as its main, as a local SOCKS/HTTP proxy for each Android ABI:
 # lantern-out/<abi>/liblantern.so. Radiance itself is unmodified; the novpn tag means it opens no
 # VPN of its own. As on Windows (scripts/fetch-core.mjs in bridge-app). Radiance's DNS code
-# (outline-sdk) needs cgo on Android, so each ABI is built with the NDK's compiler.
+# (outline-sdk) needs cgo on Android, and a part of it is C++, so each ABI is built with the NDK's compilers.
 set -euo pipefail
 commit=${RADIANCE_COMMIT:?}
 # On Android radiance links sing-box's libbox, which reaches into Go's runtime: it needs the same
@@ -19,7 +19,7 @@ mkdir -p "$work/radiance/cmd/bridge-lantern"
 cp native/lantern/main.go "$work/radiance/cmd/bridge-lantern/main.go"
 while read -r abi arch clang; do
   mkdir -p "$out/$abi"
-  (cd "$work/radiance" && CGO_ENABLED=1 GOOS=android GOARCH=$arch GOARM=7 CC="$bin/$clang" \
+  (cd "$work/radiance" && CGO_ENABLED=1 GOOS=android GOARCH=$arch GOARM=7 CC="$bin/$clang" CXX="$bin/$clang++" \
     go build -tags "$tags" -trimpath -buildvcs=false -ldflags "-checklinkname=0 -s -w -buildid=" -o "$out/$abi/liblantern.so" ./cmd/bridge-lantern)
 done <<LIST
 arm64-v8a arm64 aarch64-linux-android24-clang
