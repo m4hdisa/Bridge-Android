@@ -2,6 +2,7 @@
 # Puts the programs behind the other free ways in app/src/main/jniLibs. Android runs programs only
 # from the app's library folder, so they go there under libraries' names, like Xray and Aether:
 #   libfree.so      Bridge's own client for Opera's and VeePN's free services and VPN Gate (native/free)
+#   libproton.so    Bridge's own client for Proton VPN with the user's own account (native/proton)
 #   libhello.so     Bridge's own relay that hides WARP's server name from the firewall (native/hello)
 #   libtor.so, liblyrebird.so   Tor and its bridges' program, unmodified, from the Tor Project's
 #                   Tor Expert Bundle for Android, checked against the release's own hashes
@@ -16,10 +17,15 @@ licenses=$root/app/src/main/assets/licenses
 assets=$root/app/src/main/assets/tor
 tmp=$(mktemp -d)
 mkdir -p "$licenses" "$assets"
+# Proton's client takes its modules at their released versions until its go.sum is kept in the repository.
+if [ ! -f native/proton/go.sum ]; then
+  (cd native/proton && "$go" get github.com/ProtonMail/go-srp@v0.0.7 golang.zx2c4.com/wireguard@latest && "$go" mod tidy)
+  cat native/proton/go.mod
+fi
 while read -r abi os arch arm torarch sha; do
   mkdir -p "$jni/$abi"
-  for part in free hello; do
-    (cd "native/$part" && CGO_ENABLED=0 GOOS=$([ "$part" = free ] && echo "$os" || echo linux) GOARCH=$arch GOARM=$arm \
+  for part in free hello proton; do
+    (cd "native/$part" && CGO_ENABLED=0 GOOS=$([ "$part" = hello ] && echo linux || echo "$os") GOARCH=$arch GOARM=$arm \
       "$go" build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "$jni/$abi/lib$part.so" .)
   done
   file="tor-expert-bundle-android-$torarch-$tor.tar.gz"
@@ -38,6 +44,14 @@ armeabi-v7a linux arm 7 armv7 b4790014395aa1c0c05a01961069bc71b54a3ba6b50684cf4d
 x86_64 linux amd64 7 x86_64 012130ae0cdc85ac53447e2b0b27741622a3472406e831ffebf4f4deab0b7e46
 LIST
 cp "$(cd native/free && "$go" list -m -f '{{.Dir}}' gvisor.dev/gvisor)/LICENSE" "$licenses/LICENSE-Apache-2.0.txt"
+cat > "$licenses/PROTON-SOURCE.txt" <<NOTE
+libproton.so: part of Bridge (GPL-3.0-or-later), source in native/proton. It signs in with the user's own
+  Proton account and connects to Proton VPN's WireGuard servers, as Proton's own apps do (github.com/ProtonVPN, GPL-3.0).
+Built on go-srp (github.com/ProtonMail/go-srp, MIT, Copyright Proton AG) with go-crypto and bcrypt of Proton
+  (BSD-3-Clause), wireguard-go (golang.zx2c4.com/wireguard, MIT, Copyright WireGuard LLC), gVisor (Apache-2.0)
+  and golang.org/x/crypto, x/net and x/sys (BSD-3-Clause, Copyright The Go Authors).
+Proton and Proton VPN are trademarks of Proton AG. Bridge is not made, sponsored or endorsed by Proton AG.
+NOTE
 cat > "$licenses/FREE-SOURCE.txt" <<NOTE
 libfree.so and libhello.so: part of Bridge (GPL-3.0-or-later), source in native/free and native/hello.
 How Opera's and VeePN's services are spoken to follows opera-proxy (github.com/Snawoot/opera-proxy and

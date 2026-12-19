@@ -17,6 +17,7 @@ enum class WayKind(val label: String, val id: String) {
     VeePN("VeePN", "veepn"),
     VpnGate("VPN Gate", "vpngate"),
     Lantern("Lantern", "lantern"),
+    Proton("Proton VPN", "proton"),
     Tor("Tor", "tor"),
     ;
 
@@ -70,7 +71,13 @@ object Ways {
     const val CHAIN = "way:chain"
 
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
-    val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Opera, WayKind.VeePN, WayKind.VpnGate, WayKind.Tor)
+    val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.VpnGate, WayKind.Tor)
+
+    /**
+     * Ways that only go over the phone's own line, never inside another tunnel: Lantern's core reaches
+     * its servers by itself, and Proton VPN is WireGuard, which needs UDP that the other tunnels don't carry.
+     */
+    val ALONE = setOf(WayKind.Lantern, WayKind.Proton)
 
     /** What Store.selected holds for a way. */
     fun idOf(kind: WayKind): String = when (kind) {
@@ -89,10 +96,10 @@ object Ways {
     fun isWay(selected: String): Boolean = selected == CHAIN || kindOf(selected) != null
 
     /**
-     * Whether `inner` can run inside `outer`. A network inside itself adds nothing. Lantern's core
-     * reaches its servers only on the phone's own line, so it never runs inside another (as on Windows).
+     * Whether `inner` can run inside `outer`. A network inside itself adds nothing, and the ways in
+     * ALONE never run inside another (Lantern as on Windows).
      */
-    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner != WayKind.Lantern
+    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner !in ALONE
 
     /** Tunnels worth trying first, outer then inner; the reasons are in strings.xml (way_why_*). */
     val PRESETS = listOf(
@@ -142,7 +149,7 @@ object Ways {
      * first in front. Lantern only alone: one Lantern runs at a time, and each try spends its daily allowance.
      */
     fun toTest(kinds: List<WayKind>): List<List<Hop>> {
-        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer != WayKind.Lantern && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
+        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer !in ALONE && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
         val pairs = kinds.flatMap { o -> kinds.filter { fits(o, it) }.map { o to it } }.sortedBy { if (it in PRESETS) 0 else 1 }
         return kinds.map { listOf(Hop(it)) } + pairs.map { (o, i) -> listOf(Hop(o), Hop(i)) }
     }

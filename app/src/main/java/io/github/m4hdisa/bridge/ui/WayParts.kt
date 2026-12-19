@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -118,6 +119,17 @@ fun WayMark(kind: WayKind, size: Dp = 22.dp) {
             }
             WayKind.Tor -> SvgLogo("tor", size)
             WayKind.Lantern -> SvgLogo("lantern", size)
+            // Bridge's own simple mark in Proton's purple, not Proton's logo.
+            WayKind.Proton -> Canvas(Modifier.size(size)) {
+                val u = this.size.width / 24
+                drawCircle(Color(0xFF6D4AFF))
+                val v = Path().apply {
+                    moveTo(7 * u, 8 * u)
+                    lineTo(12 * u, 17 * u)
+                    lineTo(17 * u, 8 * u)
+                }
+                drawPath(v, Color.White, style = Stroke(2.4f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
         }
     }
 }
@@ -148,6 +160,7 @@ fun placesOf(model: AppModel, kind: WayKind): List<PlaceOption> {
         WayKind.Lantern -> listOf(fastest) + (model.offered[kind]?.map { it.code }?.distinct()?.ifEmpty { null } ?: Ways.LANTERN_COUNTRIES.takeIf { kind !in model.findingPlaces }.orEmpty()).map {
             PlaceOption(it, it, countryName(it))
         }
+        WayKind.Proton -> listOf(fastest) + model.offered[kind].orEmpty().map { it.code }.distinct().map { PlaceOption(it, it, countryName(it)) }
         WayKind.VeePN, WayKind.VpnGate -> listOf(fastest) + model.offered[kind].orEmpty().distinctBy { it.code }.map { p ->
             val country = p.country?.let { countryName(it) }
             PlaceOption(p.code, p.country, country ?: p.name, p.name.takeIf { country != null && it.isNotEmpty() && !it.equals(country, true) })
@@ -258,13 +271,18 @@ private fun Places(model: AppModel, kind: WayKind, chosen: String, onChoose: (St
 }
 
 /** Whether a network can be a part of the way: Firefox VPN needs an account signed in. */
-fun usable(model: AppModel, kind: WayKind) = kind != WayKind.Firefox || model.foxAccounts?.any { it.ready } == true
+fun usable(model: AppModel, kind: WayKind) = when (kind) {
+    WayKind.Firefox -> model.foxAccounts?.any { it.ready } == true
+    WayKind.Proton -> model.protonUser != null
+    else -> true
+}
 
 fun failedInTest(model: AppModel, kind: WayKind): Boolean = model.wayTest?.takeIf { !it.running }?.verdict?.failed?.contains(kind) == true
 
 @Composable
 private fun networkLine(model: AppModel, kind: WayKind): String? = when {
     kind == WayKind.Firefox -> stringResource(if (usable(model, kind)) R.string.way_uses_data else R.string.way_needs_account)
+    kind == WayKind.Proton && !usable(model, kind) -> stringResource(R.string.proton_needs_account)
     failedInTest(model, kind) -> stringResource(R.string.way_failed_test)
     else -> null
 }
@@ -274,7 +292,7 @@ private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     val now = model.relays[kind] ?: Relay.AUTO
     // Firefox VPN goes straight unless told otherwise; Lantern only ever does.
-    val auto = kind != WayKind.Firefox && kind != WayKind.Lantern
+    val auto = kind != WayKind.Firefox && kind !in Ways.ALONE
     fun choose(r: Relay) {
         model.changeRelay(kind, r)
         onPick(null)
@@ -293,7 +311,7 @@ private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
             PickRow(now.kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) { choose(Relay(k, location = if (now.kind == k) now.location else "")) }
         }
         // The user's own v2ray servers, as on Windows; Lantern never runs inside anything.
-        val own = if (kind == WayKind.Lantern) emptyList() else model.servers.filter { OwnRelay.usable(it) }
+        val own = if (kind in Ways.ALONE) emptyList() else model.servers.filter { OwnRelay.usable(it) }
         if (own.isNotEmpty()) item {
             Spacer(Modifier.height(10.dp))
             SheetTitle(stringResource(R.string.way_relay_yours), stringResource(R.string.way_relay_yours_hint))
@@ -311,7 +329,7 @@ private fun Networks(model: AppModel, index: Int, onPick: (WayPick?) -> Unit) {
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item { SheetTitle(stringResource(if (index == 0) R.string.way_relay else R.string.chain_tunnel)) }
         // Lantern can carry another tunnel, but never runs inside one.
-        items(model.ways.filter { index == 0 || it != WayKind.Lantern }) { k ->
+        items(model.ways.filter { index == 0 || it !in Ways.ALONE }) { k ->
             PickRow(model.chain[index].kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) {
                 val here = model.chain[index]
                 val other = model.chain[1 - index]
@@ -365,7 +383,7 @@ fun ConnectionPath(model: AppModel, onPick: (WayPick) -> Unit) {
         Node(Modifier.semantics { contentDescription = you }) {
             if (model.homeCountry != null) RoundFlag(model.homeCountry, 22.dp) else Icon(Icons.Smartphone, null, Modifier.size(17.dp), tint = Bridge.mutedForeground)
         }
-        if (model.pro && kind != null && kind != WayKind.Lantern && !relayed) {
+        if (model.pro && kind != null && kind !in Ways.ALONE && !relayed) {
             PathLine(starting, model.running, Modifier.weight(1f))
             val label = stringResource(R.string.way_relay)
             Node(Modifier.clickable { onPick(WayPick.RelayFor(kind)) }.semantics { contentDescription = label }, pickable = true) {

@@ -60,6 +60,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
             WayKind.Opera, WayKind.VeePN, WayKind.VpnGate -> free.openNetwork(hop.kind, hop.location, o)
             WayKind.Tor -> free.openTor(hop.location, o)
             WayKind.Lantern -> free.openLantern(hop.location, o)
+            WayKind.Proton -> free.openProton(hop.location, o)
             WayKind.Firefox -> FoxCore.get(context).let { core -> Opened(core.connect(hop.location, through) { halt() }) { core.disconnect() } }
             WayKind.Psiphon -> runner().openPsiphon(hop.location, through, listOfNotNull(apart, inside?.id).joinToString("-").ifEmpty { null }, halt)
             WayKind.Warp -> if (through != null) runner().openInside(through, halt) else runner().openApart(halt)

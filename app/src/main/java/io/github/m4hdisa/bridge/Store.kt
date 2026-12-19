@@ -138,7 +138,7 @@ class Store(context: Context) {
     }
 
     /** What carries each way to its network. Lantern only ever uses the phone's own line. */
-    fun relayOf(kind: WayKind): Relay = if (kind == WayKind.Lantern) Relay.NONE else Relay.of(prefs.getString("relay.${kind.id}", null))
+    fun relayOf(kind: WayKind): Relay = if (kind in Ways.ALONE) Relay.NONE else Relay.of(prefs.getString("relay.${kind.id}", null))
 
     fun setRelay(kind: WayKind, relay: Relay) = prefs.edit().putString("relay.${kind.id}", relay.text()).apply()
 

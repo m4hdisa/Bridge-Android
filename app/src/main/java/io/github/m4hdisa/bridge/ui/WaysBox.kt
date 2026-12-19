@@ -1,6 +1,17 @@
 package io.github.m4hdisa.bridge.ui
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.text.format.DateUtils
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.m4hdisa.bridge.AppModel
 import io.github.m4hdisa.bridge.Hop
+import io.github.m4hdisa.bridge.Proton
 import io.github.m4hdisa.bridge.R
 import io.github.m4hdisa.bridge.Relay
 import io.github.m4hdisa.bridge.SiteCheck
@@ -66,6 +78,7 @@ private fun lineOf(kind: WayKind) = when (kind) {
     WayKind.VeePN -> R.string.way_veepn
     WayKind.VpnGate -> R.string.way_vpngate
     WayKind.Lantern -> R.string.way_lantern
+    WayKind.Proton -> R.string.way_proton
     else -> R.string.way_tor
 }
 
@@ -75,6 +88,7 @@ private fun moreOf(kind: WayKind) = when (kind) {
     WayKind.VeePN -> R.string.way_veepn_more
     WayKind.VpnGate -> R.string.way_vpngate_more
     WayKind.Lantern -> R.string.way_lantern_more
+    WayKind.Proton -> R.string.way_proton_more
     else -> R.string.way_tor_more
 }
 
@@ -108,10 +122,11 @@ internal fun WaysBox(model: AppModel, onPick: (WayPick) -> Unit) {
             val id = Ways.idOf(kind)
             val failed = failedInTest(model, kind)
             WayRow(model.selected == id, { WayMark(kind, 24.dp) }, kind.label, stringResource(if (failed) R.string.way_failed_test else lineOf(kind)), failed, open == id, { tap(id) }) {
-                ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
-                // Lantern only uses the phone's own line, so there is no relay to choose.
-                if (kind != WayKind.Lantern) RelayRow(model, kind, onPick)
-                val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate) "" else " " + stringResource(R.string.way_no_udp)
+                if (kind == WayKind.Proton) ProtonAccount(model)
+                if (kind != WayKind.Proton || model.protonUser != null) ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
+                // Lantern and Proton VPN only use the phone's own line, so there is no relay to choose.
+                if (kind !in Ways.ALONE) RelayRow(model, kind, onPick)
+                val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate || kind == WayKind.Proton) "" else " " + stringResource(R.string.way_no_udp)
                 Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
                 if (kind == WayKind.Tor) TorBridges(model)
             }
@@ -189,6 +204,91 @@ private fun WayRow(on: Boolean, mark: @Composable () -> Unit, title: String, lin
             if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = Bridge.brand) else Icon(Icons.ChevronDown, null, Modifier.size(16.dp), tint = Bridge.mutedForeground)
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = more)
+    }
+}
+
+/** Signing in to Proton VPN with the user's own account; the password goes to Proton's sign-in once and isn't kept. */
+@Composable
+private fun ProtonAccount(model: AppModel) {
+    val user = model.protonUser
+    if (user != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.proton_signed_in, user), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            OutlineButton(stringResource(R.string.proton_sign_out), { model.protonSignOut() }, height = 34.dp)
+        }
+        return
+    }
+    val step = model.protonStep
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    val field = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr, color = Bridge.foreground)
+    if (step == Proton.Step.NeedCode) {
+        OutlinedTextField(code, { code = it.filter { c -> c.isDigit() }.take(8) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_code)) }, textStyle = field, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+        PrimaryButton(stringResource(R.string.proton_code_send), { model.protonCode(code) }, Modifier.fillMaxWidth(), enabled = code.length >= 6)
+        return
+    }
+    if (step is Proton.Step.NeedCheck) ProtonCheck(step.url, { token, type -> model.protonChecked(token, type) }) { model.protonCancel() }
+    val working = step == Proton.Step.Working || step is Proton.Step.NeedCheck
+    OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_email)) }, textStyle = field, singleLine = true, enabled = !working, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false))
+    OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_password)) }, textStyle = field, singleLine = true, enabled = !working, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
+    if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, step.why), style = MaterialTheme.typography.bodySmall, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
+    PrimaryButton(stringResource(if (working) R.string.proton_signing_in else R.string.proton_sign_in), {
+        model.protonSignIn(email, password)
+        password = ""
+    }, Modifier.fillMaxWidth(), enabled = !working && email.isNotBlank() && password.isNotEmpty())
+    val context = LocalContext.current
+    Text(
+        stringResource(R.string.proton_create),
+        style = MaterialTheme.typography.bodySmall,
+        color = Bridge.brand,
+        modifier = Modifier.padding(horizontal = 4.dp).clickable {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://account.proton.me/signup?plan=free&product=vpn")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        },
+    )
+}
+
+/**
+ * Proton's own check that a person is signing in, on Proton's page. The page reports the result
+ * with a message to its window, which Bridge listens for.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel: () -> Unit) {
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp).clip(CardShape).background(Bridge.card).padding(8.dp)) {
+            Text(stringResource(R.string.proton_check), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(6.dp))
+            AndroidView(
+                factory = { context ->
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        val main = android.os.Handler(android.os.Looper.getMainLooper())
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun got(text: String) {
+                                    val o = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
+                                    if (o.optString("type") != "HUMAN_VERIFICATION_SUCCESS") return
+                                    val p = o.optJSONObject("payload") ?: return
+                                    val token = p.optString("token")
+                                    if (token.isNotEmpty()) main.post { onDone(token, p.optString("type").ifEmpty { "captcha" }) }
+                                }
+                            },
+                            "BridgeCheck",
+                        )
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String?) {
+                                view.evaluateJavascript("window.addEventListener('message',function(e){try{BridgeCheck.got(typeof e.data==='string'?e.data:JSON.stringify(e.data))}catch(x){}});", null)
+                            }
+                        }
+                        loadUrl(url)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(520.dp),
+            )
+            OutlineButton(stringResource(R.string.cancel), onCancel, Modifier.fillMaxWidth())
+        }
     }
 }
 

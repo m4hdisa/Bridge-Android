@@ -46,6 +46,11 @@ class WaysTest {
         for (kind in WayKind.entries) assertTrue(WayKind.Lantern !in Ways.relayOrder(kind))
         assertFalse(Ways.canNest(WayKind.Warp, WayKind.Lantern))
         assertTrue(Ways.canNest(WayKind.Lantern, WayKind.Opera))
+        // Proton VPN is WireGuard: own line only, never picked as a relay by itself.
+        assertEquals(listOf(null), Ways.relayOrder(WayKind.Proton))
+        for (kind in WayKind.entries) assertTrue(WayKind.Proton !in Ways.relayOrder(kind))
+        assertFalse(Ways.canNest(WayKind.Warp, WayKind.Proton))
+        assertFalse(Ways.canNest(WayKind.Lantern, WayKind.Proton))
     }
 
     @Test
@@ -55,6 +60,7 @@ class WaysTest {
         assertEquals(Ways.PRESETS.toSet(), all.filter { it.size == 2 }.take(Ways.PRESETS.size).map { it[0].kind to it[1].kind }.toSet())
         assertTrue(all.none { it.size == 2 && (it[0].kind == it[1].kind || it[0].kind == WayKind.VpnGate) })
         assertTrue(all.none { it.size == 2 && WayKind.Lantern in it.map { h -> h.kind } })
+        assertTrue(all.none { it.size == 2 && WayKind.Proton in it.map { h -> h.kind } })
         assertEquals(all.size, all.toSet().size)
     }
 

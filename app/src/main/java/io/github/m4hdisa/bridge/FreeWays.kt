@@ -141,6 +141,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         knownPlaces(kind).takeIf { it.isNotEmpty() }?.let { return it }
         if (!installed(kind)) return emptyList()
         if (kind == WayKind.Lantern) return findLanternPlaces()
+        if (kind == WayKind.Proton) return runCatching { Proton.places(context) }.getOrElse { note("Proton VPN: no countries (${it.message})"); emptyList() }
         val p = runFree(listOf(kind.id, "--locations", "--dir", dir.path), kind.id) { if (it.optString("type") == "locations") keepPlaces(kind, it) }
         Programs.pause(PLACES_MS) { Programs.exitCode(p) != null }
         // Its last line may still be on its way to the file.
@@ -304,6 +305,55 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
                 ended -> "Lantern stopped${problem.get().takeIf { it.isNotEmpty() }?.let { " (${it.take(160)})" } ?: ""}"
                 ready.get() -> "Lantern connected, but nothing passed through it"
                 else -> "Lantern did not connect within ${LANTERN_READY_MS / 1000} s"
+            },
+        )
+    }
+
+    // ---------- Proton VPN ----------
+
+    /**
+     * Proton VPN with the user's own account (see Proton): Proton's WireGuard servers in Bridge's own
+     * network stack, as a local SOCKS port. WireGuard is UDP, so it only goes over the phone's own line.
+     */
+    fun openProton(location: String, o: Options): Opened {
+        if (o.through != null) throw IOException("Proton VPN can only use your own internet, not another tunnel")
+        if (Proton.user(context) == null) throw IOException("Sign in to Proton VPN first, on the Servers page")
+        val port = Programs.freePort()
+        note("Proton VPN: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}")
+        val ready = AtomicBoolean(false)
+        val problem = AtomicReference("")
+        val args = listOf(Proton.exe(context).path, "connect", "--port", "$port", "--data", Proton.dir(context).path) + (if (location.isNotEmpty()) listOf("--country", location) else emptyList())
+        val p = run(args) { line ->
+            val t = line.removePrefix("BRIDGE-PROTON ")
+            when {
+                t.startsWith("READY") -> {
+                    ready.set(true)
+                    note("Proton VPN: connected (local SOCKS $port)")
+                }
+                t.startsWith("SERVER ") -> note("Proton VPN: server ${t.removePrefix("SERVER ")}")
+                t.startsWith("ERROR ") -> {
+                    problem.set(t.removePrefix("ERROR "))
+                    note("[proton] $t")
+                }
+                else -> note("[proton] ${t.take(300)}")
+            }
+        }
+        val until = System.currentTimeMillis() + PROTON_READY_MS
+        while (System.currentTimeMillis() < until && !o.cancelled() && Programs.exitCode(p) == null) {
+            if (ready.get() && Net.pingThroughSocks(port, 10_000)) return Opened(port, p) { end(p) }
+            Thread.sleep(250)
+        }
+        val ended = Programs.exitCode(p) != null
+        // Its reason may come just after it ended.
+        if (ended) Programs.pause(300) { problem.get().isNotEmpty() }
+        end(p)
+        if (o.cancelled()) throw IOException("cancelled")
+        throw IOException(
+            when {
+                problem.get().isNotEmpty() -> "Proton VPN: ${problem.get().take(200)}"
+                ended -> "Proton VPN stopped"
+                ready.get() -> "Proton VPN connected, but nothing passed through it"
+                else -> "Proton VPN did not connect within ${PROTON_READY_MS / 1000} s"
             },
         )
     }
@@ -530,6 +580,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
 
         /** Lantern fetches its servers first, which can take a while on a filtered line. */
         private const val LANTERN_READY_MS = 120_000L
+        private const val PROTON_READY_MS = 130_000L
         private const val LANTERN_PLACES_MS = 95_000L
 
         /** Tor with its own start, and inside another tunnel. */
@@ -550,6 +601,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
                 WayKind.Opera, WayKind.VeePN, WayKind.VpnGate -> File(libs, "libfree.so").exists()
                 WayKind.Tor -> File(libs, "libtor.so").exists()
                 WayKind.Lantern -> File(libs, "liblantern.so").exists()
+                WayKind.Proton -> File(libs, "libproton.so").exists()
                 WayKind.Warp -> WarpRunner.isAvailable(context)
                 WayKind.Psiphon -> WarpRunner.isAvailable(context) && File(libs, "libpsiphon.so").exists()
                 WayKind.Firefox -> FoxCore.isAvailable(context)

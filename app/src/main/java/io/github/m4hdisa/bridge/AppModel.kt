@@ -266,7 +266,7 @@ class AppModel(context: Context) {
         work.execute {
             val last = WayTester(app, waysLog) {}.last()
             val bridges = runCatching { freeWays.ownBridges }.getOrDefault(emptyList())
-            val known = listOf(WayKind.VeePN, WayKind.VpnGate, WayKind.Lantern).associateWith { freeWays.knownPlaces(it) }.filterValues { it.isNotEmpty() }
+            val known = listOf(WayKind.VeePN, WayKind.VpnGate, WayKind.Lantern, WayKind.Proton).associateWith { freeWays.knownPlaces(it) }.filterValues { it.isNotEmpty() }
             ui {
                 if (wayTest == null) wayTest = last
                 torBridges = bridges
@@ -1020,7 +1020,8 @@ class AppModel(context: Context) {
 
     /** Asks VeePN, VPN Gate or Lantern for its locations, when they aren't known yet. */
     fun findPlaces(kind: WayKind) {
-        if (kind != WayKind.VeePN && kind != WayKind.VpnGate && kind != WayKind.Lantern || offered[kind]?.isNotEmpty() == true || kind in findingPlaces) return
+        if (kind != WayKind.VeePN && kind != WayKind.VpnGate && kind != WayKind.Lantern && kind != WayKind.Proton || offered[kind]?.isNotEmpty() == true || kind in findingPlaces) return
+        if (kind == WayKind.Proton && protonUser == null) return
         findingPlaces = findingPlaces + kind
         work.execute {
             val found = runCatching { freeWays.findPlaces(kind) }.getOrDefault(emptyList())
@@ -1029,6 +1030,62 @@ class AppModel(context: Context) {
                 if (found.isNotEmpty()) offered = offered + (kind to found)
             }
         }
+    }
+
+    // ---------- Proton VPN ----------
+
+    /** The Proton account signed in, or null; and where signing in stands. */
+    var protonUser by mutableStateOf(Proton.user(app))
+        private set
+    var protonStep by mutableStateOf<Proton.Step>(Proton.Step.Idle)
+        private set
+    private var protonLogin: Proton.Login? = null
+
+    fun protonSignIn(user: String, password: String) {
+        if (user.isBlank() || password.isEmpty() || protonStep == Proton.Step.Working) return
+        protonLogin?.cancel()
+        protonStep = Proton.Step.Working
+        protonLogin = runCatching {
+            Proton.Login(app, user, password) { step, who ->
+                ui {
+                    protonStep = step
+                    if (who != null) {
+                        protonUser = who
+                        protonLogin = null
+                        offered = offered - WayKind.Proton
+                        findPlaces(WayKind.Proton)
+                        wayChanged(WayKind.Proton)
+                    }
+                }
+            }
+        }.getOrElse {
+            protonStep = Proton.Step.Failed(it.message ?: "Proton VPN isn't in this build")
+            null
+        }
+    }
+
+    fun protonCode(code: String) {
+        protonStep = Proton.Step.Working
+        protonLogin?.code(code)
+    }
+
+    fun protonChecked(token: String, type: String) {
+        protonStep = Proton.Step.Working
+        protonLogin?.checked(token, type)
+    }
+
+    fun protonCancel() {
+        protonLogin?.cancel()
+        protonLogin = null
+        protonStep = Proton.Step.Idle
+    }
+
+    fun protonSignOut() {
+        protonCancel()
+        protonUser = null
+        offered = offered - WayKind.Proton
+        work.execute { Proton.signOut(app) }
+        if (selected == Ways.idOf(WayKind.Proton) && status != VpnState.Status.Stopped) stop()
     }
 
     fun changeTorBridges(text: String) {
@@ -1047,7 +1104,7 @@ class AppModel(context: Context) {
     fun startWayTest() {
         // Beside a connection it would measure what that left of the line.
         if (tester != null || status != VpnState.Status.Stopped) return
-        val kinds = ways.filter { it != WayKind.Firefox || foxAccounts?.any { a -> a.ready } == true }
+        val kinds = ways.filter { (it != WayKind.Firefox || foxAccounts?.any { a -> a.ready } == true) && (it != WayKind.Proton || protonUser != null) }
         val one = WayTester(app, waysLog) { t -> ui { if (tester != null) wayTest = t } }
         tester = one
         wayTest = WayTest(true, System.currentTimeMillis(), Ways.toTest(kinds).map { WayTry(it) })

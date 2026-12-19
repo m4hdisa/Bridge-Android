@@ -1,0 +1,721 @@
+// Bridge's own client for Proton VPN: the user signs in with their own Proton account (the free
+// plan is enough), and Bridge connects to Proton's WireGuard servers in its own network stack and
+// offers them as a local SOCKS5 port, like its other free ways. Proton's apps and its API client
+// (github.com/ProtonVPN, GPL-3.0) show how the API is spoken to; SRP comes from Proton's go-srp
+// (MIT) and WireGuard from wireguard-go (MIT). Not made, sponsored or endorsed by Proton AG.
+//
+//	libproton.so login  --data DIR        reads the e-mail or user name, then the password, one a line, from stdin
+//	libproton.so places --data DIR        the countries this account can use
+//	libproton.so connect --data DIR --port P [--country CC]
+//	libproton.so logout --data DIR
+//
+// Every line meant for Bridge starts with "BRIDGE-PROTON ".
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	srp "github.com/ProtonMail/go-srp"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+const api = "https://vpn-api.proton.me"
+
+// appVersion says what client this is. Bridge doesn't pass itself off as one of Proton's own apps.
+var appVersion = "Other"
+
+func say(format string, a ...any) { fmt.Printf("BRIDGE-PROTON "+format+"\n", a...) }
+
+func fail(err error) {
+	say("ERROR %s", strings.ReplaceAll(err.Error(), "\n", " "))
+	os.Exit(1)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fail(errors.New("usage: libproton.so login|places|connect|logout --data DIR"))
+	}
+	cmd := os.Args[1]
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	data := fs.String("data", ".", "folder for the session and the WireGuard key")
+	port := fs.Int("port", 0, "connect: local SOCKS5 port")
+	country := fs.String("country", "", "connect: two-letter country code; empty is the fastest")
+	fs.StringVar(&appVersion, "app", appVersion, "the x-pm-appversion header")
+	_ = fs.Parse(os.Args[2:])
+	_ = os.MkdirAll(*data, 0o700)
+	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second}}
+	var err error
+	switch cmd {
+	case "login":
+		err = c.login()
+	case "places":
+		err = c.places()
+	case "connect":
+		err = c.connect(*port, strings.ToUpper(*country))
+	case "logout":
+		c.logout()
+	default:
+		err = fmt.Errorf("unknown command %q", cmd)
+	}
+	if err != nil {
+		fail(err)
+	}
+}
+
+// ---------- the API ----------
+
+type session struct {
+	UID          string
+	AccessToken  string
+	RefreshToken string
+	User         string
+}
+
+type client struct {
+	dir  string
+	http *http.Client
+	s    session
+}
+
+type apiError struct {
+	Code    int
+	Message string
+	Details json.RawMessage
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("Proton said: %s (code %d)", e.Message, e.Code) }
+
+// call sends one request; out gets the answer. The session's tokens go along once there is one.
+func (c *client) call(method, path string, in, out any, extra map[string]string) error {
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, api+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("x-pm-appversion", appVersion)
+	req.Header.Set("Accept", "application/vnd.protonmail.v1+json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.s.UID != "" {
+		req.Header.Set("x-pm-uid", c.s.UID)
+		if c.s.AccessToken != "" {
+			req.Header.Set("Authorization", "Bearer "+c.s.AccessToken)
+		}
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("Proton's server didn't answer: %w", err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	var head struct {
+		Code    int
+		Error   string
+		Details json.RawMessage
+	}
+	_ = json.Unmarshal(raw, &head)
+	if res.StatusCode == 401 {
+		return errUnauthorized
+	}
+	if res.StatusCode >= 300 || (head.Code != 0 && head.Code != 1000 && head.Code != 1001) {
+		msg := head.Error
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", res.StatusCode)
+		}
+		return &apiError{head.Code, msg, head.Details}
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+var errUnauthorized = errors.New("Proton signed this session out")
+
+// authed calls with the saved session, renewing its token once if Proton asks for that.
+func (c *client) authed(method, path string, in, out any) error {
+	if c.s.UID == "" {
+		if err := c.load(); err != nil {
+			return err
+		}
+	}
+	err := c.call(method, path, in, out, nil)
+	if !errors.Is(err, errUnauthorized) {
+		return err
+	}
+	if err := c.refresh(); err != nil {
+		return err
+	}
+	return c.call(method, path, in, out, nil)
+}
+
+func (c *client) file(name string) string { return filepath.Join(c.dir, name) }
+
+func (c *client) load() error {
+	b, err := os.ReadFile(c.file("session.json"))
+	if err != nil {
+		return errors.New("not signed in to Proton")
+	}
+	return json.Unmarshal(b, &c.s)
+}
+
+func (c *client) save() error {
+	b, _ := json.Marshal(c.s)
+	return os.WriteFile(c.file("session.json"), b, 0o600)
+}
+
+func (c *client) refresh() error {
+	var out struct{ AccessToken, RefreshToken string }
+	in := map[string]string{"UID": c.s.UID, "RefreshToken": c.s.RefreshToken, "ResponseType": "token", "GrantType": "refresh_token", "RedirectURI": "https://protonmail.ch"}
+	c.s.AccessToken = ""
+	if err := c.call("POST", "/auth/v4/refresh", in, &out, nil); err != nil {
+		if errors.Is(err, errUnauthorized) {
+			return errors.New("Proton ended this sign-in; sign in again")
+		}
+		return err
+	}
+	c.s.AccessToken, c.s.RefreshToken = out.AccessToken, out.RefreshToken
+	return c.save()
+}
+
+// ---------- signing in ----------
+
+func readLine(r *bufio.Reader) string {
+	s, _ := r.ReadString('\n')
+	return strings.TrimRight(s, "\r\n")
+}
+
+func (c *client) login() error {
+	in := stdin
+	user := strings.TrimSpace(readLine(in))
+	password := readLine(in)
+	if user == "" || password == "" {
+		return errors.New("the e-mail and the password are both needed")
+	}
+	extra := map[string]string{}
+	for {
+		err := c.tryLogin(user, []byte(password), extra)
+		var e *apiError
+		if !errors.As(err, &e) || e.Code != 9001 {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		// Proton wants to see a person: Bridge shows its check, then tries once more with its answer.
+		var d struct {
+			HumanVerificationToken   string
+			HumanVerificationMethods []string
+		}
+		_ = json.Unmarshal(e.Details, &d)
+		methods := "captcha"
+		if len(d.HumanVerificationMethods) > 0 {
+			methods = strings.Join(d.HumanVerificationMethods, ",")
+		}
+		say("CHECK https://verify.proton.me/?methods=%s&token=%s", url.QueryEscape(methods), url.QueryEscape(d.HumanVerificationToken))
+		answer := strings.Fields(readLine(in))
+		if len(answer) < 2 {
+			return errors.New("Proton's check wasn't finished")
+		}
+		extra = map[string]string{"x-pm-human-verification-token": answer[0], "x-pm-human-verification-token-type": answer[1]}
+	}
+	c.s.User = user
+	if err := c.save(); err != nil {
+		return err
+	}
+	plan, tier := c.plan()
+	say("OK %s", jsonText(map[string]any{"user": user, "plan": plan, "tier": tier}))
+	return nil
+}
+
+func (c *client) tryLogin(user string, password []byte, extra map[string]string) error {
+	c.s = session{}
+	var info struct {
+		Version                                   int
+		Modulus, ServerEphemeral, Salt, SRPSession string
+	}
+	if err := c.call("POST", "/auth/v4/info", map[string]string{"Username": user, "Intent": "Proton"}, &info, extra); err != nil {
+		return err
+	}
+	auth, err := srp.NewAuth(info.Version, user, password, info.Salt, info.Modulus, info.ServerEphemeral)
+	if err != nil {
+		return fmt.Errorf("Proton's sign-in data didn't check out: %w", err)
+	}
+	proofs, err := auth.GenerateProofs(2048)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		UID, AccessToken, RefreshToken, ServerProof string
+		TwoFA                                       struct{ Enabled int } `json:"2FA"`
+	}
+	in := map[string]string{
+		"Username":        user,
+		"ClientEphemeral": base64.StdEncoding.EncodeToString(proofs.ClientEphemeral),
+		"ClientProof":     base64.StdEncoding.EncodeToString(proofs.ClientProof),
+		"SRPSession":      info.SRPSession,
+	}
+	if err := c.call("POST", "/auth/v4", in, &out, extra); err != nil {
+		var e *apiError
+		if errors.As(err, &e) && e.Code == 8002 {
+			return errors.New("the e-mail or the password is wrong")
+		}
+		return err
+	}
+	if out.ServerProof != base64.StdEncoding.EncodeToString(proofs.ExpectedServerProof) {
+		return errors.New("Proton's server didn't prove who it is; Bridge stopped signing in")
+	}
+	c.s = session{UID: out.UID, AccessToken: out.AccessToken, RefreshToken: out.RefreshToken}
+	if out.TwoFA.Enabled&1 != 0 {
+		say("CODE")
+		code := strings.TrimSpace(readLine(stdin))
+		if err := c.call("POST", "/auth/v4/2fa", map[string]string{"TwoFactorCode": code}, nil, nil); err != nil {
+			return fmt.Errorf("the code didn't work: %w", err)
+		}
+	} else if out.TwoFA.Enabled != 0 {
+		return errors.New("this account signs in with a security key only; Bridge can use a code from an authenticator app")
+	}
+	return nil
+}
+
+// stdin carries the sign-in's answers: the e-mail, the password, then a code or Proton's check if asked.
+var stdin = bufio.NewReader(os.Stdin)
+
+func (c *client) plan() (string, int) {
+	var v struct {
+		VPN struct {
+			PlanName string
+			MaxTier  int
+		}
+	}
+	if err := c.authed("GET", "/vpn/v2", nil, &v); err != nil {
+		if err := c.authed("GET", "/vpn", nil, &v); err != nil {
+			return "", 0
+		}
+	}
+	return v.VPN.PlanName, v.VPN.MaxTier
+}
+
+func (c *client) logout() {
+	if c.load() == nil {
+		_ = c.call("DELETE", "/auth/v4", nil, nil, nil)
+	}
+	_ = os.Remove(c.file("session.json"))
+	_ = os.Remove(c.file("key.json"))
+	say("OK {}")
+}
+
+func jsonText(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// ---------- servers ----------
+
+type logical struct {
+	Name, ExitCountry, City string
+	Tier, Features, Status  int
+	Score                   float64
+	Servers                 []struct {
+		EntryIP, Domain, X25519PublicKey, Label string
+		Status                                  int
+	}
+}
+
+// usable lists the servers this account may use: on, not Secure Core or Tor, within its plan.
+func (c *client) usable() ([]logical, error) {
+	_, tier := c.plan()
+	var out struct{ LogicalServers []logical }
+	if err := c.authed("GET", "/vpn/v1/logicals?SecureCoreFilter=all", nil, &out); err != nil {
+		return nil, err
+	}
+	var list []logical
+	for _, l := range out.LogicalServers {
+		if l.Status == 1 && l.Tier <= tier && l.Features&(1|2) == 0 {
+			list = append(list, l)
+		}
+	}
+	if len(list) == 0 {
+		return nil, errors.New("Proton gave no server for this account")
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Score < list[j].Score })
+	return list, nil
+}
+
+func (c *client) places() error {
+	list, err := c.usable()
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	var places []map[string]string
+	for _, l := range list {
+		if l.ExitCountry != "" && !seen[l.ExitCountry] {
+			seen[l.ExitCountry] = true
+			places = append(places, map[string]string{"code": l.ExitCountry, "country": l.ExitCountry, "name": l.ExitCountry})
+		}
+	}
+	say("PLACES %s", jsonText(places))
+	return nil
+}
+
+// ---------- the WireGuard key ----------
+
+type keys struct {
+	Seed       []byte
+	Expires    int64
+	ServerMode string
+}
+
+// key returns this device's key, registered with Proton for WireGuard, renewing its certificate when it is near its end.
+func (c *client) key() (ed25519.PrivateKey, error) {
+	var k keys
+	if b, err := os.ReadFile(c.file("key.json")); err == nil {
+		_ = json.Unmarshal(b, &k)
+	}
+	if len(k.Seed) != ed25519.SeedSize {
+		k = keys{Seed: make([]byte, ed25519.SeedSize)}
+		if _, err := rand.Read(k.Seed); err != nil {
+			return nil, err
+		}
+	}
+	private := ed25519.NewKeyFromSeed(k.Seed)
+	if time.Until(time.Unix(k.Expires, 0)) > time.Hour {
+		return private, nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		return nil, err
+	}
+	public := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	var out struct{ ExpirationTime int64 }
+	if err := c.authed("POST", "/vpn/v1/certificate", map[string]string{"ClientPublicKey": public, "Duration": "10080 min"}, &out); err != nil {
+		return nil, fmt.Errorf("Proton didn't register this device's key: %w", err)
+	}
+	k.Expires = out.ExpirationTime
+	b, _ := json.Marshal(k)
+	_ = os.WriteFile(c.file("key.json"), b, 0o600)
+	return private, nil
+}
+
+// wireguardKey is the X25519 key WireGuard uses, made from the Ed25519 key as Proton's apps make it.
+func wireguardKey(k ed25519.PrivateKey) []byte {
+	h := sha512.Sum512(k.Seed())
+	h[0] &= 248
+	h[31] &= 127
+	h[31] |= 64
+	return h[:32]
+}
+
+// ---------- connecting ----------
+
+// Proton's WireGuard servers answer on these ports; filters often only block the first.
+var wgPorts = []int{51820, 443, 88, 1224, 500, 4500}
+
+func (c *client) connect(port int, country string) error {
+	if port == 0 {
+		return errors.New("--port is needed")
+	}
+	list, err := c.usable()
+	if err != nil {
+		return err
+	}
+	if country != "" {
+		var here []logical
+		for _, l := range list {
+			if l.ExitCountry == country {
+				here = append(here, l)
+			}
+		}
+		if len(here) == 0 {
+			return fmt.Errorf("this account has no Proton server in %s", country)
+		}
+		list = here
+	}
+	private, err := c.key()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	tried := 0
+	for _, l := range list {
+		for _, s := range l.Servers {
+			if s.Status != 1 || s.X25519PublicKey == "" || s.EntryIP == "" {
+				continue
+			}
+			if tried == 3 {
+				return errors.New("no Proton server let traffic through from here")
+			}
+			tried++
+			ports := wgPorts
+			if tried > 1 {
+				// The first server showed which ports pass; the next ones get the two most common.
+				ports = wgPorts[:2]
+			}
+			for _, p := range ports {
+				say("TRYING %s %s:%d", l.Name, s.EntryIP, p)
+				t, err := open(private, s.X25519PublicKey, net.JoinHostPort(s.EntryIP, fmt.Sprint(p)))
+				if err != nil {
+					say("NOTE %s: %v", l.Name, err)
+					continue
+				}
+				if !t.works(ctx) {
+					t.dev.Close()
+					say("NOTE %s on port %d: no answer", l.Name, p)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					continue
+				}
+				say("SERVER %s", jsonText(map[string]any{"name": l.Name, "country": l.ExitCountry, "city": l.City, "port": p}))
+				return t.serve(ctx, port)
+			}
+		}
+	}
+	return errors.New("no Proton server let traffic through from here")
+}
+
+type tunnel struct {
+	dev *device.Device
+	net *netstack.Net
+}
+
+func open(private ed25519.PrivateKey, serverKey, endpoint string) (*tunnel, error) {
+	peer, err := base64.StdEncoding.DecodeString(serverKey)
+	if err != nil || len(peer) != 32 {
+		return nil, errors.New("Proton gave a server key Bridge can't read")
+	}
+	tun, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.2.0.2")}, []netip.Addr{netip.MustParseAddr("10.2.0.1")}, 1280)
+	if err != nil {
+		return nil, err
+	}
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	conf := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
+		hex.EncodeToString(wireguardKey(private)), hex.EncodeToString(peer), endpoint)
+	if err := dev.IpcSet(conf); err != nil {
+		dev.Close()
+		return nil, err
+	}
+	if err := dev.Up(); err != nil {
+		dev.Close()
+		return nil, err
+	}
+	return &tunnel{dev, tnet}, nil
+}
+
+// works opens a connection through the tunnel, which only happens once WireGuard's handshake is done.
+func (t *tunnel) works(ctx context.Context) bool {
+	for _, target := range []string{"1.1.1.1:443"} {
+		c, cancel := context.WithTimeout(ctx, 8*time.Second)
+		conn, err := t.net.DialContext(c, "tcp", target)
+		cancel()
+		if err == nil {
+			conn.Close()
+			return true
+		}
+	}
+	return false
+}
+
+func (t *tunnel) serve(ctx context.Context, port int) error {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	go func() {
+		<-ctx.Done()
+		l.Close()
+	}()
+	say("READY %d", port)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			t.dev.Close()
+			return nil
+		}
+		go t.handle(ctx, c)
+	}
+}
+
+// ---------- SOCKS5 ----------
+
+func (t *tunnel) handle(ctx context.Context, c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	b := make([]byte, 262)
+	if _, err := io.ReadFull(c, b[:2]); err != nil || b[0] != 5 {
+		return
+	}
+	if _, err := io.ReadFull(c, b[:b[1]]); err != nil {
+		return
+	}
+	_, _ = c.Write([]byte{5, 0})
+	if _, err := io.ReadFull(c, b[:4]); err != nil || b[0] != 5 {
+		return
+	}
+	command := b[1]
+	address, err := readAddress(c, b[3])
+	if err != nil {
+		return
+	}
+	switch command {
+	case 1:
+		up, err := t.net.DialContext(ctx, "tcp", address)
+		if err != nil {
+			_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer up.Close()
+		_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		_ = c.SetDeadline(time.Time{})
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(up, c); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
+		<-done
+	case 3:
+		t.associate(ctx, c)
+	default:
+		_, _ = c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+	}
+}
+
+func readAddress(r io.Reader, kind byte) (string, error) {
+	var host string
+	switch kind {
+	case 1, 4:
+		ip := make([]byte, map[byte]int{1: 4, 4: 16}[kind])
+		if _, err := io.ReadFull(r, ip); err != nil {
+			return "", err
+		}
+		host = net.IP(ip).String()
+	case 3:
+		n := []byte{0}
+		if _, err := io.ReadFull(r, n); err != nil {
+			return "", err
+		}
+		name := make([]byte, n[0])
+		if _, err := io.ReadFull(r, name); err != nil {
+			return "", err
+		}
+		host = string(name)
+	default:
+		return "", errors.New("unknown address type")
+	}
+	p := make([]byte, 2)
+	if _, err := io.ReadFull(r, p); err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, fmt.Sprint(int(p[0])<<8|int(p[1]))), nil
+}
+
+// associate relays datagrams (calls, games, QUIC) while the SOCKS connection stays open.
+func (t *tunnel) associate(ctx context.Context, c net.Conn) {
+	local, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return
+	}
+	defer local.Close()
+	remote, err := t.net.ListenUDP(&net.UDPAddr{})
+	if err != nil {
+		return
+	}
+	defer remote.Close()
+	a := local.LocalAddr().(*net.UDPAddr)
+	_, _ = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, byte(a.Port >> 8), byte(a.Port)})
+	_ = c.SetDeadline(time.Time{})
+	var client atomic.Pointer[net.UDPAddr]
+	go func() {
+		b := make([]byte, 65535)
+		for {
+			n, from, err := remote.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			u, ok := from.(*net.UDPAddr)
+			to := client.Load()
+			if !ok || to == nil {
+				continue
+			}
+			head := []byte{0, 0, 0, 1}
+			ip := u.IP.To4()
+			if ip == nil {
+				head[3] = 4
+				ip = u.IP.To16()
+			}
+			head = append(append(head, ip...), byte(u.Port>>8), byte(u.Port))
+			_, _ = local.WriteToUDP(append(head, b[:n]...), to)
+		}
+	}()
+	go func() {
+		b := make([]byte, 65535)
+		for {
+			n, from, err := local.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			client.Store(from)
+			if n < 4 || b[2] != 0 {
+				continue
+			}
+			r := bytes.NewReader(b[3:n])
+			kind, _ := r.ReadByte()
+			address, err := readAddress(r, kind)
+			if err != nil {
+				continue
+			}
+			payload := b[n-r.Len() : n]
+			host, portText, _ := net.SplitHostPort(address)
+			ip := net.ParseIP(host)
+			if ip == nil {
+				c, cancel := context.WithTimeout(ctx, 5*time.Second)
+				addrs, err := t.net.LookupContextHost(c, host)
+				cancel()
+				if err != nil || len(addrs) == 0 {
+					continue
+				}
+				ip = net.ParseIP(addrs[0])
+			}
+			p, _ := strconv.Atoi(portText)
+			_, _ = remote.WriteTo(payload, &net.UDPAddr{IP: ip, Port: p})
+		}
+	}()
+	_, _ = io.Copy(io.Discard, c)
+}
