@@ -70,10 +70,16 @@ func main() {
 	port := fs.Int("port", 0, "connect: local SOCKS5 port")
 	country := fs.String("country", "", "connect: two-letter country code; empty is the fastest")
 	fs.StringVar(&appVersion, "app", appVersion, "the x-pm-appversion header")
+	dns := fs.String("dns", "", "the phone's DNS servers, comma-separated; Go can't find them by itself on Android")
 	apiProxy := fs.String("api-proxy", "", "a local SOCKS5 port (host:port) for Proton's API, where the API is blocked; WireGuard still goes straight")
 	_ = fs.Parse(os.Args[2:])
 	_ = os.MkdirAll(*data, 0o700)
-	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second}}
+	for _, d := range strings.Split(*dns, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			phoneDNS = append(phoneDNS, d)
+		}
+	}
+	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: directDial, TLSHandshakeTimeout: 20 * time.Second}}}
 	if *apiProxy != "" {
 		c.http = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(*apiProxy), TLSHandshakeTimeout: 30 * time.Second}}
 	}
@@ -464,6 +470,87 @@ func (c *client) keyValid() bool {
 		return false
 	}
 	return len(k.Seed) == ed25519.SeedSize && time.Until(time.Unix(k.Expires, 0)) > time.Hour
+}
+
+// ---------- names ----------
+
+// phoneDNS are the phone's own DNS servers. Without them Go on Android asks a server on the phone
+// itself, which isn't there ("connection refused").
+var phoneDNS []string
+
+var dohServers = []string{"https://1.1.1.1/dns-query?name=%s&type=A", "https://8.8.8.8/resolve?name=%s&type=A", "https://1.0.0.1/dns-query?name=%s&type=A"}
+
+// lookup finds a name's addresses with DNS over HTTPS first (some networks answer blocked names with
+// a made-up address), then with the phone's own DNS servers.
+func lookup(ctx context.Context, host string) ([]string, error) {
+	if net.ParseIP(host) != nil {
+		return []string{host}, nil
+	}
+	plain := &http.Client{Timeout: 6 * time.Second}
+	for _, u := range dohServers {
+		req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(u, url.QueryEscape(host)), nil)
+		req.Header.Set("Accept", "application/dns-json")
+		res, err := plain.Do(req)
+		if err != nil {
+			continue
+		}
+		var a struct {
+			Answer []struct {
+				Type int
+				Data string `json:"data"`
+			}
+		}
+		err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&a)
+		res.Body.Close()
+		var ips []string
+		for _, x := range a.Answer {
+			if x.Type == 1 && net.ParseIP(x.Data) != nil {
+				ips = append(ips, x.Data)
+			}
+		}
+		if err == nil && len(ips) > 0 {
+			return ips, nil
+		}
+	}
+	servers := phoneDNS
+	if len(servers) == 0 {
+		servers = []string{"1.1.1.1", "8.8.8.8"}
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		var last error
+		for _, s := range servers {
+			c, err := d.DialContext(ctx, network, net.JoinHostPort(s, "53"))
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}}
+	return r.LookupHost(ctx, host)
+}
+
+// directDial connects on the phone's own line, finding the name with lookup.
+func directDial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't find %s: %w", host, err)
+	}
+	var last error
+	for _, ip := range ips {
+		d := net.Dialer{Timeout: 10 * time.Second}
+		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+		if err == nil {
+			return c, nil
+		}
+		last = err
+	}
+	return nil, last
 }
 
 // socksDialer reaches addresses through a local SOCKS5 port, for Proton's API only.
