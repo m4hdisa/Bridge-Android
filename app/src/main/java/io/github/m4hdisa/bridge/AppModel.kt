@@ -1042,7 +1042,7 @@ class AppModel(context: Context) {
     private var protonLogin: Proton.Login? = null
 
     fun protonSignIn(user: String, password: String) {
-        if (user.isBlank() || password.isEmpty() || protonStep == Proton.Step.Working) return
+        if (user.isBlank() || password.isEmpty() || protonStep == Proton.Step.Working || protonStep == Proton.Step.Routing) return
         protonLogin?.cancel()
         protonStep = Proton.Step.Working
         protonLogin = runCatching {

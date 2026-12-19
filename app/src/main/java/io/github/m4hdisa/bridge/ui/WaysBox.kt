@@ -229,11 +229,11 @@ private fun ProtonAccount(model: AppModel) {
         return
     }
     if (step is Proton.Step.NeedCheck) ProtonCheck(step.url, { token, type -> model.protonChecked(token, type) }) { model.protonCancel() }
-    val working = step == Proton.Step.Working || step is Proton.Step.NeedCheck
+    val working = step == Proton.Step.Working || step == Proton.Step.Routing || step is Proton.Step.NeedCheck
     OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_email)) }, textStyle = field, singleLine = true, enabled = !working, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false))
     OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_password)) }, textStyle = field, singleLine = true, enabled = !working, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
     if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, step.why), style = MaterialTheme.typography.bodySmall, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
-    PrimaryButton(stringResource(if (working) R.string.proton_signing_in else R.string.proton_sign_in), {
+    PrimaryButton(stringResource(if (step == Proton.Step.Routing) R.string.proton_routing else if (working) R.string.proton_signing_in else R.string.proton_sign_in), {
         model.protonSignIn(email, password)
         password = ""
     }, Modifier.fillMaxWidth(), enabled = !working && email.isNotBlank() && password.isNotEmpty())

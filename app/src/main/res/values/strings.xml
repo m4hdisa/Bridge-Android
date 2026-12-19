@@ -404,6 +404,7 @@
     <string name="proton_password">Password</string>
     <string name="proton_sign_in">Sign in to Proton</string>
     <string name="proton_signing_in">Signing in…</string>
+    <string name="proton_routing">Proton\'s site is blocked here; reaching it through another way…</string>
     <string name="proton_code">Code from your authenticator app</string>
     <string name="proton_code_send">Send the code</string>
     <string name="proton_signed_in">Signed in as %1$s</string>

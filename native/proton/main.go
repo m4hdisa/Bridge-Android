@@ -70,9 +70,13 @@ func main() {
 	port := fs.Int("port", 0, "connect: local SOCKS5 port")
 	country := fs.String("country", "", "connect: two-letter country code; empty is the fastest")
 	fs.StringVar(&appVersion, "app", appVersion, "the x-pm-appversion header")
+	apiProxy := fs.String("api-proxy", "", "a local SOCKS5 port (host:port) for Proton's API, where the API is blocked; WireGuard still goes straight")
 	_ = fs.Parse(os.Args[2:])
 	_ = os.MkdirAll(*data, 0o700)
 	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second}}
+	if *apiProxy != "" {
+		c.http = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(*apiProxy), TLSHandshakeTimeout: 30 * time.Second}}
+	}
 	var err error
 	switch cmd {
 	case "login":
@@ -376,6 +380,23 @@ func (c *client) usable() ([]logical, error) {
 		return nil, errors.New("Proton gave no server for this account")
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Score < list[j].Score })
+	// Kept for when Proton's API can't be reached from here: the servers themselves often can.
+	if b, err := json.Marshal(list); err == nil {
+		_ = os.WriteFile(c.file("servers.json"), b, 0o600)
+	}
+	return list, nil
+}
+
+// saved is the server list from the last time Proton's API answered.
+func (c *client) saved() ([]logical, error) {
+	var list []logical
+	b, err := os.ReadFile(c.file("servers.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &list)
+	}
+	if err != nil || len(list) == 0 {
+		return nil, errors.New("no saved Proton server list")
+	}
 	return list, nil
 }
 
@@ -435,6 +456,77 @@ func (c *client) key() (ed25519.PrivateKey, error) {
 	return private, nil
 }
 
+// keyValid says whether this device's key can be used without asking Proton again.
+func (c *client) keyValid() bool {
+	var k keys
+	b, err := os.ReadFile(c.file("key.json"))
+	if err != nil || json.Unmarshal(b, &k) != nil {
+		return false
+	}
+	return len(k.Seed) == ed25519.SeedSize && time.Until(time.Unix(k.Expires, 0)) > time.Hour
+}
+
+// socksDialer reaches addresses through a local SOCKS5 port, for Proton's API only.
+func socksDialer(proxy string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, address string) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "tcp", proxy)
+		if err != nil {
+			return nil, err
+		}
+		_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+		host, portText, err := net.SplitHostPort(address)
+		if err != nil || len(host) > 255 {
+			c.Close()
+			return nil, errors.New("bad address")
+		}
+		port, _ := strconv.Atoi(portText)
+		hello := make([]byte, 2)
+		if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+			c.Close()
+			return nil, err
+		}
+		if _, err := io.ReadFull(c, hello); err != nil || hello[0] != 5 || hello[1] != 0 {
+			c.Close()
+			return nil, errors.New("the tunnel for Proton's API wants a password")
+		}
+		req := append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+		req = append(req, byte(port>>8), byte(port))
+		if _, err := c.Write(req); err != nil {
+			c.Close()
+			return nil, err
+		}
+		head := make([]byte, 4)
+		if _, err := io.ReadFull(c, head); err != nil || head[0] != 5 || head[1] != 0 {
+			c.Close()
+			return nil, errors.New("the tunnel for Proton's API refused")
+		}
+		var rest int
+		switch head[3] {
+		case 1:
+			rest = 4 + 2
+		case 4:
+			rest = 16 + 2
+		case 3:
+			n := []byte{0}
+			if _, err := io.ReadFull(c, n); err != nil {
+				c.Close()
+				return nil, err
+			}
+			rest = int(n[0]) + 2
+		default:
+			c.Close()
+			return nil, errors.New("the tunnel for Proton's API answered oddly")
+		}
+		if _, err := io.ReadFull(c, make([]byte, rest)); err != nil {
+			c.Close()
+			return nil, err
+		}
+		_ = c.SetDeadline(time.Time{})
+		return c, nil
+	}
+}
+
 // wireguardKey is the X25519 key WireGuard uses, made from the Ed25519 key as Proton's apps make it.
 func wireguardKey(k ed25519.PrivateKey) []byte {
 	h := sha512.Sum512(k.Seed())
@@ -455,7 +547,13 @@ func (c *client) connect(port int, country string) error {
 	}
 	list, err := c.usable()
 	if err != nil {
-		return err
+		var saved []logical
+		var serr error
+		if saved, serr = c.saved(); serr != nil || !c.keyValid() {
+			return err
+		}
+		say("NOTE Proton's API didn't answer (%v); using the server list saved before", err)
+		list = saved
 	}
 	if country != "" {
 		var here []logical

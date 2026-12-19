@@ -401,6 +401,7 @@
     <string name="proton_password">رمز عبور</string>
     <string name="proton_sign_in">ورود به Proton</string>
     <string name="proton_signing_in">در حال ورود…</string>
+    <string name="proton_routing">سایت Proton اینجا بسته است؛ از راه دیگری به آن وصل می‌شود…</string>
     <string name="proton_code">کد برنامه‌ی احراز هویت</string>
     <string name="proton_code_send">فرستادن کد</string>
     <string name="proton_signed_in">وارد شده با %1$s</string>

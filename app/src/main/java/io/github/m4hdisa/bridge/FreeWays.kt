@@ -318,11 +318,26 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     fun openProton(location: String, o: Options): Opened {
         if (o.through != null) throw IOException("Proton VPN can only use your own internet, not another tunnel")
         if (Proton.user(context) == null) throw IOException("Sign in to Proton VPN first, on the Servers page")
+        return try {
+            startProton(location, o, null)
+        } catch (e: IOException) {
+            // Proton's API is blocked here and nothing saved could stand in: ask it through another way, then go straight.
+            if (o.cancelled() || e.message?.contains("didn't answer") != true) throw e
+            val route = Proton.apiRoute(context, o.cancelled) ?: throw e
+            try {
+                startProton(location, o, route)
+            } finally {
+                route.stop()
+            }
+        }
+    }
+
+    private fun startProton(location: String, o: Options, route: Opened?): Opened {
         val port = Programs.freePort()
         note("Proton VPN: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}")
         val ready = AtomicBoolean(false)
         val problem = AtomicReference("")
-        val args = listOf(Proton.exe(context).path, "connect", "--port", "$port", "--data", Proton.dir(context).path) + (if (location.isNotEmpty()) listOf("--country", location) else emptyList())
+        val args = listOf(Proton.exe(context).path, "connect", "--port", "$port", "--data", Proton.dir(context).path) + (if (location.isNotEmpty()) listOf("--country", location) else emptyList()) + Proton.proxyArgs(route)
         val p = run(args) { line ->
             val t = line.removePrefix("BRIDGE-PROTON ")
             when {
