@@ -13,7 +13,10 @@ import java.net.Socket
  * the app's library folder) and run as its own process, like xray.exe on Windows. Bridge is
  * left out of the VPN, so Xray's connections to the servers go straight to the network.
  */
-class XrayProcess(private val context: Context) {
+class XrayProcess(private val context: Context, name: String = "xray") {
+    /** Its config file; the relay Xray (OwnRelay) runs beside the VPN's own, so each has its own. */
+    private val configFile = "$name.json"
+
     private var process: Process? = null
 
     private val binary get() = File(context.applicationInfo.nativeLibraryDir, "libxray.so")
@@ -23,7 +26,7 @@ class XrayProcess(private val context: Context) {
     /** Starts Xray and waits until its first SOCKS port answers. */
     fun start(config: JSONObject, firstPort: Int, log: File) {
         if (!available) throw IOException("this build has no Xray")
-        val file = File(context.filesDir, CONFIG_FILE)
+        val file = File(context.filesDir, configFile)
         // Holds the servers' passwords; the app's own folder is private to it.
         file.writeText(config.toString(2))
         val builder = ProcessBuilder(binary.path, "run", "-c", file.path)
@@ -63,7 +66,7 @@ class XrayProcess(private val context: Context) {
         val deadline = System.currentTimeMillis() + 2_000
         while (exitCode(p) == null && System.currentTimeMillis() < deadline) Thread.sleep(50)
         if (exitCode(p) == null) Log.w(TAG, "Xray didn't stop in time")
-        File(context.filesDir, CONFIG_FILE).delete()
+        File(context.filesDir, configFile).delete()
     }
 
     /** The exit code, or null while it runs (Process.isAlive needs Android 8). */
@@ -84,7 +87,6 @@ class XrayProcess(private val context: Context) {
 
     companion object {
         private const val TAG = "Bridge"
-        private const val CONFIG_FILE = "xray.json"
         private const val START_TIMEOUT_MS = 8_000L
     }
 }

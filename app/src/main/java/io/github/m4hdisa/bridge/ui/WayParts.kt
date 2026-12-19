@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import io.github.m4hdisa.bridge.AppModel
 import io.github.m4hdisa.bridge.Fox
 import io.github.m4hdisa.bridge.Hop
+import io.github.m4hdisa.bridge.OwnRelay
 import io.github.m4hdisa.bridge.Pings
 import io.github.m4hdisa.bridge.R
 import io.github.m4hdisa.bridge.Relay
@@ -85,6 +86,9 @@ private fun SvgLogo(name: String, size: Dp) {
         logos.getOrPut(name) {
             runCatching {
                 val svg = context.assets.open("logos/$name.svg").use { com.caverock.androidsvg.SVG.getFromInputStream(it) }
+                // A logo with its own width and height would be drawn at that size, in a corner.
+                svg.setDocumentWidth("100%")
+                svg.setDocumentHeight("100%")
                 val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
                 svg.renderToCanvas(android.graphics.Canvas(b), android.graphics.RectF(0f, 0f, 96f, 96f))
                 b.asImageBitmap()
@@ -288,6 +292,15 @@ private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
         items(model.ways.filter { Ways.canNest(it, kind) }) { k ->
             PickRow(now.kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) { choose(Relay(k, location = if (now.kind == k) now.location else "")) }
         }
+        // The user's own v2ray servers, as on Windows; Lantern never runs inside anything.
+        val own = if (kind == WayKind.Lantern) emptyList() else model.servers.filter { OwnRelay.usable(it) }
+        if (own.isNotEmpty()) item {
+            Spacer(Modifier.height(10.dp))
+            SheetTitle(stringResource(R.string.way_relay_yours), stringResource(R.string.way_relay_yours_hint))
+        }
+        items(own, key = { it.id }) { s ->
+            PickRow(now.server == s.id, { val c = s.country; if (c != null) RoundFlag(c, 20.dp) else Icon(Icons.Server, null, Modifier.size(20.dp), tint = Bridge.mutedForeground) }, s.name, null) { choose(Relay(server = s.id)) }
+        }
         item { Spacer(Modifier.height(16.dp)) }
     }
 }
@@ -356,7 +369,8 @@ fun ConnectionPath(model: AppModel, onPick: (WayPick) -> Unit) {
             PathLine(starting, model.running, Modifier.weight(1f))
             val label = stringResource(R.string.way_relay)
             Node(Modifier.clickable { onPick(WayPick.RelayFor(kind)) }.semantics { contentDescription = label }, pickable = true) {
-                if (kind != WayKind.Firefox && relay?.none != true) Icon(Icons.Sparkles, null, Modifier.size(16.dp), tint = Bridge.brand) else DirectionalIcon(Icons.ArrowRight, null, Modifier.size(16.dp))
+                if (relay?.server != null) Icon(Icons.Server, null, Modifier.size(16.dp), tint = Bridge.brand)
+                else if (kind != WayKind.Firefox && relay?.none != true) Icon(Icons.Sparkles, null, Modifier.size(16.dp), tint = Bridge.brand) else DirectionalIcon(Icons.ArrowRight, null, Modifier.size(16.dp))
             }
         }
         hops.forEachIndexed { i, hop ->
@@ -400,7 +414,7 @@ private fun ExitChip(model: AppModel, kind: WayKind?, onPick: (WayPick) -> Unit)
     val pick: WayPick? = when {
         kind == null -> WayPick.PartPlace(1).takeIf { model.chain[1].kind != WayKind.Warp }
         // Inside a relay WARP has no countries of its own.
-        kind == WayKind.Warp && model.relays[kind]?.kind != null -> null
+        kind == WayKind.Warp && model.relays[kind].let { it?.kind != null || it?.server != null } -> null
         else -> WayPick.Place(kind)
     }
     val place = when {

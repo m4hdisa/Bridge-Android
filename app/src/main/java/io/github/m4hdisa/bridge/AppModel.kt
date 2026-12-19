@@ -964,7 +964,7 @@ class AppModel(context: Context) {
     val chosenHops: List<Hop> get() {
         val kind = Ways.kindOf(selected) ?: return if (selected == Ways.CHAIN) chain else emptyList()
         val relay = relays[kind]
-        val own = Hop(kind, if (kind == WayKind.Warp && relay?.kind != null) "" else placeOf(kind))
+        val own = Hop(kind, if (kind == WayKind.Warp && (relay?.kind != null || relay?.server != null)) "" else placeOf(kind))
         return if (relay?.kind != null) listOf(Hop(relay.kind, relay.location), own) else listOf(own)
     }
 

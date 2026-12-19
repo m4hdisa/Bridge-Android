@@ -405,6 +405,8 @@
     <string name="way_relay_auto_hint">Bridge فقط وقتی اینترنت شما لازم داشته باشد از رله استفاده می‌کند</string>
     <string name="way_relay_none">بدون رله</string>
     <string name="way_relay_none_hint">مستقیم از اینترنت خودتان</string>
+    <string name="way_relay_yours">سرورهای خودتان</string>
+    <string name="way_relay_yours_hint">لینک‌های VLESS، VMess، Trojan و Shadowsocks که در صفحه‌ی سرورها اضافه کرده‌اید</string>
     <string name="way_relay_location">لوکیشن رله</string>
     <string name="way_relay_warp_hint">داخل رله، خود WARP خروجی را انتخاب می‌کند و کشورهای خودش اعمال نمی‌شوند.</string>
     <string name="way_needs_account">حساب Mozilla می‌خواهد</string>

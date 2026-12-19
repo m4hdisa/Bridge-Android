@@ -162,14 +162,16 @@ private fun Marks(kinds: List<WayKind>) {
 private fun RelayRow(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
     val relay = model.relays[kind] ?: Relay.AUTO
     val chosen = relay.kind
+    val server = relay.server?.let { id -> model.servers.firstOrNull { it.id == id } }
     ChoiceRow(
         stringResource(R.string.way_relay),
         {
-            if (chosen != null) WayMark(chosen, 20.dp)
+            if (relay.server != null) Icon(Icons.Server, null, Modifier.size(18.dp), tint = Bridge.brand)
+            else if (chosen != null) WayMark(chosen, 20.dp)
             else if (relay.none) DirectionalIcon(Icons.ArrowRight, null, Modifier.size(18.dp))
             else Icon(Icons.Sparkles, null, Modifier.size(18.dp), tint = Bridge.brand)
         },
-        chosen?.label ?: stringResource(if (relay.none) R.string.way_relay_none else R.string.way_relay_auto),
+        server?.name ?: chosen?.label ?: stringResource(if (relay.none) R.string.way_relay_none else R.string.way_relay_auto),
     ) { onPick(WayPick.RelayFor(kind)) }
 }
 

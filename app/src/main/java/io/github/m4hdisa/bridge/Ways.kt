@@ -41,19 +41,23 @@ data class Hop(val kind: WayKind, val location: String = "") {
     }
 }
 
-/** What carries a way to its network: Bridge picks one when it is needed, the phone's own line only, or one the user chose. */
-data class Relay(val kind: WayKind? = null, val none: Boolean = false, val location: String = "") {
-    val auto get() = kind == null && !none
+/**
+ * What carries a way to its network: Bridge picks one when it is needed, the phone's own line only,
+ * a free way the user chose, or one of the user's own servers (`server`, its id; see OwnRelay).
+ */
+data class Relay(val kind: WayKind? = null, val none: Boolean = false, val location: String = "", val server: String? = null) {
+    val auto get() = kind == null && !none && server == null
 
-    fun text(): String = if (none) "none" else kind?.let { "${it.id}@$location" } ?: "auto"
+    fun text(): String = if (none) "none" else server?.let { "server:$it" } ?: kind?.let { "${it.id}@$location" } ?: "auto"
 
     companion object {
         val AUTO = Relay()
         val NONE = Relay(none = true)
 
-        fun of(text: String?): Relay = when (text) {
-            null, "auto" -> AUTO
-            "none" -> NONE
+        fun of(text: String?): Relay = when {
+            text == null || text == "auto" -> AUTO
+            text == "none" -> NONE
+            text.startsWith("server:") -> Relay(server = text.removePrefix("server:"))
             else -> WayKind.of(text.substringBefore('@'))?.let { Relay(it, location = text.substringAfter('@', "")) } ?: AUTO
         }
     }

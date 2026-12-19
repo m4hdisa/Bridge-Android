@@ -28,7 +28,8 @@ class WaysTest {
         val hops = listOf(Hop(WayKind.Warp), Hop(WayKind.Psiphon, "DE"))
         assertEquals(hops, Hop.list(Hop.text(hops)))
         assertEquals(emptyList<Hop>(), Hop.list(null))
-        for (r in listOf(Relay.AUTO, Relay.NONE, Relay(WayKind.Opera, location = "EU"), Relay(WayKind.Tor))) assertEquals(r, Relay.of(r.text()))
+        for (r in listOf(Relay.AUTO, Relay.NONE, Relay(WayKind.Opera, location = "EU"), Relay(WayKind.Tor), Relay(server = "a1-b2"))) assertEquals(r, Relay.of(r.text()))
+        assertFalse(Relay(server = "a1").auto)
         assertEquals(Relay.AUTO, Relay.of("something@else"))
     }
 

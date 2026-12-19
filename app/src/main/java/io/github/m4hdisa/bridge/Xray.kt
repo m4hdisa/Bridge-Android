@@ -279,7 +279,7 @@ object Xray {
     class Entry(val port: Int, val outbound: JSONObject, val relayPort: Int? = null)
 
     /**
-     * One local SOCKS port per server, with a password so other apps on the phone can't use it;
+     * One local SOCKS port per server, with a password so other apps on the phone can't use it (none when `user` is empty: OwnRelay's relay);
      * each port is routed to its own outbound. Xray's own connections leave outside the VPN,
      * because Bridge itself is left out of it.
      */
@@ -294,7 +294,7 @@ object Xray {
                     .put("listen", "127.0.0.1")
                     .put("port", e.port)
                     .put("protocol", "socks")
-                    .put("settings", JSONObject().put("auth", "password").put("accounts", JSONArray().put(JSONObject().put("user", user).put("pass", secret))).put("udp", true)),
+                    .put("settings", if (user.isEmpty()) JSONObject().put("auth", "noauth").put("udp", true) else JSONObject().put("auth", "password").put("accounts", JSONArray().put(JSONObject().put("user", user).put("pass", secret))).put("udp", true)),
             )
             rules.put(JSONObject().put("inboundTag", JSONArray().put("in-$i")).put("outboundTag", "out-$i"))
             val o = JSONObject(e.outbound.toString())

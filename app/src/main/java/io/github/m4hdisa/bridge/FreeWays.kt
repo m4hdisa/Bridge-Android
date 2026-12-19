@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 /** An open tunnel: its local SOCKS port, what runs it, and how to end it. */
-class Opened(val port: Int, private val process: Process? = null, private val close: () -> Unit) {
-    val alive get() = process == null || Programs.exitCode(process) == null
+class Opened(val port: Int, private val process: Process? = null, private val check: (() -> Boolean)? = null, private val close: () -> Unit) {
+    val alive get() = check?.invoke() ?: (process == null || Programs.exitCode(process) == null)
 
     fun stop() = runCatching { close() }.let {}
 }

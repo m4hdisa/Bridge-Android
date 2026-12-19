@@ -83,6 +83,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
         val relay = if (kind == null) Relay.NONE else store.relayOf(kind)
         return when {
             hops.isEmpty() -> throw IOException("no way chosen")
+            relay.server != null && kind != null -> viaServer(relay.server, hops[0], store)
             relay.kind != null && Ways.canNest(relay.kind, hops[0].kind) -> nested(listOf(Hop(relay.kind, relay.location)) + inside(hops[0]), true)
             hops.size > 1 -> nested(hops, false)
             kind == WayKind.Warp -> warp(store.warpLocation, relay.none, onDied)
@@ -125,6 +126,27 @@ class Tunnels(private val context: Context, private val log: File, private val a
     }
 
     // ---------- relays ----------
+
+    /** The way through one of the user's own servers, which Xray runs as a local SOCKS port (see OwnRelay). */
+    private fun viaServer(id: String, hop: Hop, store: Store): Result {
+        val server = store.servers.firstOrNull { it.id == id } ?: throw IOException("The server chosen as the relay is no longer in Bridge; choose another relay")
+        val name = hop.kind.label
+        note("Connecting to ${server.name} (your server) as the relay for $name")
+        progress(Step(R.string.progress_to, listOf(server.name), listOf(hop)))
+        val relay = OwnRelay.open(context, server, log)
+        open += relay
+        if (off()) throw IOException("cancelled")
+        note("${server.name} answered (local SOCKS ${relay.port}); connecting to $name through it")
+        progress(Step(R.string.progress_through, listOf(name, server.name), listOf(hop)))
+        val opened = try {
+            openHop(inside(hop)[0], relay.port, null, off) { res, arg -> progress(Step(res, listOf(arg), listOf(hop))) }
+        } catch (e: IOException) {
+            if (off()) throw e
+            throw IOException("$name didn't connect through ${server.name}: ${e.message}")
+        }
+        note("$name connected through ${server.name} (local SOCKS ${opened.port})")
+        return Result(opened.port, listOf(hop), true)
+    }
 
     private class Attempt(val relay: WayKind?, val outer: Opened?, val opened: Opened)
 

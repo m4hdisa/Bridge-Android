@@ -408,6 +408,8 @@
     <string name="way_relay_auto_hint">Bridge uses a relay only when your internet needs one</string>
     <string name="way_relay_none">No relay</string>
     <string name="way_relay_none_hint">Straight from your own internet</string>
+    <string name="way_relay_yours">Your servers</string>
+    <string name="way_relay_yours_hint">VLESS, VMess, Trojan and Shadowsocks links you added on the Servers page</string>
     <string name="way_relay_location">The relay\'s location</string>
     <string name="way_relay_warp_hint">Inside a relay, WARP picks where it leaves; its own countries don\'t apply.</string>
     <string name="way_needs_account">Needs a Mozilla account</string>
