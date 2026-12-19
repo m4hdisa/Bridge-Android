@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
 
 	"github.com/getlantern/radiance/vpn"
 	"github.com/sagernet/sing-box/experimental/libbox"
@@ -24,17 +25,25 @@ var errUnsupported = errors.New("not supported by bridge-lantern")
 type platform struct {
 	name  string
 	index int32
+	kind  int32
 
 	mu        sync.Mutex
 	listeners []libbox.InterfaceUpdateListener
 }
 
-func newPlatform(name string, index int) vpn.PlatformInterface {
+func newPlatform(name string, index int, kind string) vpn.PlatformInterface {
 	if name == "" {
 		// Bridge couldn't tell; sing-box still needs a default interface to start dialing.
 		name, index = "wlan0", 0
 	}
-	return &platform{name: name, index: int32(index)}
+	t := int32(libbox.InterfaceTypeWIFI)
+	switch kind {
+	case "cellular":
+		t = libbox.InterfaceTypeCellular
+	case "ethernet":
+		t = libbox.InterfaceTypeEthernet
+	}
+	return &platform{name: name, index: int32(index), kind: t}
 }
 
 func (p *platform) OpenTun(libbox.TunOptions) (int32, error) { return -1, errUnsupported }
@@ -60,7 +69,15 @@ func (p *platform) CloseDefaultInterfaceMonitor(l libbox.InterfaceUpdateListener
 }
 
 func (p *platform) GetInterfaces() (libbox.NetworkInterfaceIterator, error) {
-	return &ifaceIterator{list: []*libbox.NetworkInterface{{Index: p.index, MTU: 1500, Name: p.name, Type: libbox.InterfaceTypeWIFI}}}, nil
+	// sing-box only dials through interfaces that are up: without these flags it had none
+	// ("no available network interface").
+	return &ifaceIterator{list: []*libbox.NetworkInterface{{
+		Index: p.index,
+		MTU:   1500,
+		Name:  p.name,
+		Flags: syscall.IFF_UP | syscall.IFF_RUNNING | syscall.IFF_MULTICAST,
+		Type:  p.kind,
+	}}}, nil
 }
 
 type ifaceIterator struct{ list []*libbox.NetworkInterface }

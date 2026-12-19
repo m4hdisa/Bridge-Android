@@ -87,6 +87,7 @@ func main() {
 	list := flag.Bool("list", false, "print the countries on offer and stop")
 	iface := flag.String("iface", "", "Android: the phone's real network interface (sing-box may not look it up itself)")
 	ifaceIndex := flag.Int("iface-index", 0, "Android: that interface's index")
+	ifaceType := flag.String("iface-type", "wifi", "Android: wifi, cellular or ethernet")
 	connectFor := flag.Duration("timeout", 3*time.Minute, "how long to wait for a first connection")
 	flag.Parse()
 	if *data == "" {
@@ -113,7 +114,7 @@ func main() {
 	}
 	be, err := backend.NewLocalBackend(ctx, backend.Options{
 		DeviceID:          id,
-		PlatformInterface: newPlatform(*iface, *ifaceIndex),
+		PlatformInterface: newPlatform(*iface, *ifaceIndex, *ifaceType),
 		DataDir:  *data,
 		LogDir:   logs,
 		LogLevel: "info",

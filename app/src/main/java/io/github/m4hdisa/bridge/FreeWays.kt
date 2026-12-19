@@ -244,7 +244,13 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         val network = connectivity.activeNetwork?.takeIf { real(it) } ?: connectivity.allNetworks.firstOrNull { real(it) } ?: return emptyList()
         val name = connectivity.getLinkProperties(network)?.interfaceName ?: return emptyList()
         val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull() ?: 0
-        listOf("--iface", name, "--iface-index", "$index")
+        val caps = connectivity.getNetworkCapabilities(network)
+        val type = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+            else -> "wifi"
+        }
+        listOf("--iface", name, "--iface-index", "$index", "--iface-type", type)
     }.getOrDefault(emptyList())
 
     private fun findLanternPlaces(): List<FreePlace> {
