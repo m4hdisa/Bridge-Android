@@ -113,6 +113,7 @@ fun WayMark(kind: WayKind, size: Dp = 22.dp) {
                 scale(this.size.width / 24, Offset.Zero) { drawPath(GATE, Color(0xFF2BB3C0), style = Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
             }
             WayKind.Tor -> SvgLogo("tor", size)
+            WayKind.Lantern -> SvgLogo("lantern", size)
         }
     }
 }
@@ -138,6 +139,10 @@ fun placesOf(model: AppModel, kind: WayKind): List<PlaceOption> {
         WayKind.Tor -> listOf(any) + Ways.TOR_COUNTRIES.map { PlaceOption(it, it, countryName(it)) }
         WayKind.Opera -> listOf(fastest) + Ways.OPERA_REGIONS.map {
             PlaceOption(it, null, stringResource(if (it == "EU") R.string.region_eu else if (it == "AM") R.string.region_am else R.string.region_as))
+        }
+        // Until Lantern gives its own list, the countries it offered from Iran.
+        WayKind.Lantern -> listOf(fastest) + (model.offered[kind]?.map { it.code }?.distinct()?.ifEmpty { null } ?: Ways.LANTERN_COUNTRIES.takeIf { kind !in model.findingPlaces }.orEmpty()).map {
+            PlaceOption(it, it, countryName(it))
         }
         WayKind.VeePN, WayKind.VpnGate -> listOf(fastest) + model.offered[kind].orEmpty().distinctBy { it.code }.map { p ->
             val country = p.country?.let { countryName(it) }
@@ -264,8 +269,8 @@ private fun networkLine(model: AppModel, kind: WayKind): String? = when {
 private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     val now = model.relays[kind] ?: Relay.AUTO
-    // Firefox VPN goes straight unless told otherwise.
-    val auto = kind != WayKind.Firefox
+    // Firefox VPN goes straight unless told otherwise; Lantern only ever does.
+    val auto = kind != WayKind.Firefox && kind != WayKind.Lantern
     fun choose(r: Relay) {
         model.changeRelay(kind, r)
         onPick(null)
@@ -292,7 +297,8 @@ private fun Networks(model: AppModel, index: Int, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item { SheetTitle(stringResource(if (index == 0) R.string.way_relay else R.string.chain_tunnel)) }
-        items(model.ways) { k ->
+        // Lantern can carry another tunnel, but never runs inside one.
+        items(model.ways.filter { index == 0 || it != WayKind.Lantern }) { k ->
             PickRow(model.chain[index].kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) {
                 val here = model.chain[index]
                 val other = model.chain[1 - index]
@@ -346,7 +352,7 @@ fun ConnectionPath(model: AppModel, onPick: (WayPick) -> Unit) {
         Node(Modifier.semantics { contentDescription = you }) {
             if (model.homeCountry != null) RoundFlag(model.homeCountry, 22.dp) else Icon(Icons.Smartphone, null, Modifier.size(17.dp), tint = Bridge.mutedForeground)
         }
-        if (model.pro && kind != null && !relayed) {
+        if (model.pro && kind != null && kind != WayKind.Lantern && !relayed) {
             PathLine(starting, model.running, Modifier.weight(1f))
             val label = stringResource(R.string.way_relay)
             Node(Modifier.clickable { onPick(WayPick.RelayFor(kind)) }.semantics { contentDescription = label }, pickable = true) {

@@ -12,6 +12,8 @@ import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 /** An open tunnel: its local SOCKS port, what runs it, and how to end it. */
@@ -56,6 +58,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     private val exe = File(libs, "libfree.so")
     private val torExe = File(libs, "libtor.so")
     private val lyrebird = File(libs, "liblyrebird.so")
+    private val lanternExe = File(libs, "liblantern.so")
     private val dir = File(context.filesDir, "free")
     private val torDir = File(dir, "tor")
     private val running = CopyOnWriteArraySet<Process>()
@@ -134,6 +137,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     fun findPlaces(kind: WayKind): List<FreePlace> {
         knownPlaces(kind).takeIf { it.isNotEmpty() }?.let { return it }
         if (!installed(kind)) return emptyList()
+        if (kind == WayKind.Lantern) return findLanternPlaces()
         val p = runFree(listOf(kind.id, "--locations", "--dir", dir.path), kind.id) { if (it.optString("type") == "locations") keepPlaces(kind, it) }
         Programs.pause(PLACES_MS) { Programs.exitCode(p) != null }
         // Its last line may still be on its way to the file.
@@ -200,6 +204,82 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
             end(p)
             throw why ?: IOException(if (o.cancelled()) "cancelled" else if (ended) "${kind.label} stopped" else "${kind.label} did not connect within ${READY_MS / 1000} s")
         }
+    }
+
+    // ---------- Lantern ----------
+
+    private val lanternDir get() = File(dir, "lantern")
+
+    /** "BRIDGE-LANTERN PLACES [...]": Lantern's countries, kept as the other networks' are. */
+    private fun lanternPlaces(line: String): Boolean {
+        val json = line.removePrefix("BRIDGE-LANTERN PLACES ").takeIf { it != line } ?: return false
+        runCatching { keepPlaces(WayKind.Lantern, JSONObject().put("locations", JSONArray(json))) }
+        return true
+    }
+
+    /**
+     * One Lantern at a time: its settings and its device id live in one folder, which two cores
+     * shouldn't share. Null when another one is still running.
+     */
+    private fun runLantern(args: List<String>, onLine: (String) -> Unit): Process? = synchronized(LANTERN_LOCK) {
+        if (lantern?.let { Programs.exitCode(it) == null } == true) return null
+        lanternDir.mkdirs()
+        run(listOf(lanternExe.path) + args + listOf("--data", lanternDir.path), onLine = onLine).also { lantern = it }
+    }
+
+    private fun findLanternPlaces(): List<FreePlace> {
+        val p = runLantern(listOf("--list", "--timeout", "90s")) { line -> if (!lanternPlaces(line)) note("[lantern] ${line.take(300)}") } ?: return knownPlaces(WayKind.Lantern)
+        Programs.pause(LANTERN_PLACES_MS) { Programs.exitCode(p) != null }
+        Programs.pause(500) { knownPlaces(WayKind.Lantern).isNotEmpty() }
+        end(p)
+        return knownPlaces(WayKind.Lantern)
+    }
+
+    /**
+     * Lantern's own client core (radiance, unmodified) as a local SOCKS/HTTP proxy: it fetches its
+     * servers through its own ways past filtering, on the phone's own line only. As on Windows (openLantern).
+     */
+    fun openLantern(location: String, o: Options): Opened {
+        if (o.through != null) throw IOException("Lantern can only use your own internet, not another tunnel")
+        val port = Programs.freePort()
+        note("Lantern: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}")
+        val ready = AtomicBoolean(false)
+        val problem = AtomicReference("")
+        val args = listOf("--port", "$port", "--timeout", "${LANTERN_READY_MS / 1000}s") + (if (location.isNotEmpty()) listOf("--country", location) else emptyList())
+        val p = runLantern(args) { line ->
+            when {
+                lanternPlaces(line) -> {}
+                line.startsWith("BRIDGE-LANTERN CAP ") -> runCatching {
+                    val c = JSONObject(line.removePrefix("BRIDGE-LANTERN CAP "))
+                    val u = c.optJSONObject("usage")
+                    fun mb(key: String) = ((u?.optString(key)?.toDoubleOrNull() ?: 0.0) / 1e6).toLong()
+                    if (c.optBoolean("enabled") && u != null) note("Lantern: ${mb("bytesUsed")} of ${mb("bytesAllotted")} MB used; the free allowance renews ${u.optString("allotmentEndTime").ifEmpty { "later" }}")
+                }
+                line.startsWith("BRIDGE-LANTERN READY") -> {
+                    ready.set(true)
+                    note("Lantern: connected (local proxy $port)")
+                }
+                else -> {
+                    if (Regex("could not|error|failed", RegexOption.IGNORE_CASE).containsMatchIn(line)) problem.set(line)
+                    if (Regex("could not|level=(WARN|ERROR)").containsMatchIn(line)) note("[lantern] ${line.take(300)}")
+                }
+            }
+        } ?: throw IOException("Lantern is already open for another connection; it runs one at a time")
+        val until = System.currentTimeMillis() + LANTERN_READY_MS + 10_000
+        while (System.currentTimeMillis() < until && !o.cancelled() && Programs.exitCode(p) == null) {
+            if (ready.get() && Net.pingThroughSocks(port, 10_000)) return Opened(port, p) { end(p) }
+            Thread.sleep(250)
+        }
+        val ended = Programs.exitCode(p) != null
+        end(p)
+        if (o.cancelled()) throw IOException("cancelled")
+        throw IOException(
+            when {
+                ended -> "Lantern stopped${problem.get().takeIf { it.isNotEmpty() }?.let { " (${it.take(160)})" } ?: ""}"
+                ready.get() -> "Lantern connected, but nothing passed through it"
+                else -> "Lantern did not connect within ${LANTERN_READY_MS / 1000} s"
+            },
+        )
     }
 
     // ---------- Tor ----------
@@ -414,8 +494,17 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
 
     companion object {
         private val STATE_LOCK = Any()
+        private val LANTERN_LOCK = Any()
+
+        /** The Lantern core running now, if any (see runLantern). */
+        @Volatile
+        private var lantern: Process? = null
         private const val READY_MS = 75_000L
         private const val PLACES_MS = 25_000L
+
+        /** Lantern fetches its servers first, which can take a while on a filtered line. */
+        private const val LANTERN_READY_MS = 120_000L
+        private const val LANTERN_PLACES_MS = 95_000L
 
         /** Tor with its own start, and inside another tunnel. */
         private const val TOR_READY_MS = 150_000L
@@ -434,6 +523,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
             return when (kind) {
                 WayKind.Opera, WayKind.VeePN, WayKind.VpnGate -> File(libs, "libfree.so").exists()
                 WayKind.Tor -> File(libs, "libtor.so").exists()
+                WayKind.Lantern -> File(libs, "liblantern.so").exists()
                 WayKind.Warp -> WarpRunner.isAvailable(context)
                 WayKind.Psiphon -> WarpRunner.isAvailable(context) && File(libs, "libpsiphon.so").exists()
                 WayKind.Firefox -> FoxCore.isAvailable(context)

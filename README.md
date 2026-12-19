@@ -208,6 +208,7 @@ The APK includes these programs, all unmodified; their licenses are in it. Bridg
 - [Xray-core](https://github.com/XTLS/Xray-core) (MPL-2.0) runs the servers only it can.
 - [Aether](https://github.com/CluvexStudio/Aether) by CluvexStudio (AGPL-3.0), with [Psiphon](https://github.com/Psiphon-Labs/psiphon-tunnel-core) (GPL-3.0), runs Free WARP.
 - [Arman VPN](https://github.com/armanlife/arman-vpn-client)'s core by armanlife (GPL-3.0) runs Firefox VPN.
+- [radiance](https://github.com/getlantern/radiance), Lantern's own client core (GPL-3.0), built with a small main of Bridge's own (`native/lantern`, `.github/get-lantern.sh`), runs Lantern. Bridge is not made or endorsed by Lantern.
 - [Tor](https://gitlab.torproject.org/tpo/core/tor) and [lyrebird](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird), from the Tor Project's Tor Expert Bundle.
 
 Bridge's own programs in `native/` reach Opera's, VeePN's and VPN Gate's free services (built on [gVisor](https://gvisor.dev), Apache-2.0) and hide WARP's server name. Bridge is not made, sponsored or endorsed by Opera, VeePN, the VPN Gate project or the Tor Project.

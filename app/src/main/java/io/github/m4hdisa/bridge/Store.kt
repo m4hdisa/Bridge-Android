@@ -137,8 +137,8 @@ class Store(context: Context) {
         else -> prefs.edit().putString("place.${kind.id}", location).apply()
     }
 
-    /** What carries each way to its network. */
-    fun relayOf(kind: WayKind): Relay = Relay.of(prefs.getString("relay.${kind.id}", null))
+    /** What carries each way to its network. Lantern only ever uses the phone's own line. */
+    fun relayOf(kind: WayKind): Relay = if (kind == WayKind.Lantern) Relay.NONE else Relay.of(prefs.getString("relay.${kind.id}", null))
 
     fun setRelay(kind: WayKind, relay: Relay) = prefs.edit().putString("relay.${kind.id}", relay.text()).apply()
 
@@ -153,7 +153,7 @@ class Store(context: Context) {
         set(value) = prefs.edit().putBoolean("pro", value).apply()
 
     /** The Telegram channel was offered once (see TelegramInvite); it is not offered again. */
-    /** The background question shown once after Bridge is installed (or updated to 0.6.1). */
+    /** The background question shown once after Bridge is installed (or updated to 0.6.1 or later). */
     var backgroundAsked: Boolean
         get() = prefs.getBoolean("backgroundAsked", false)
         set(value) = prefs.edit().putBoolean("backgroundAsked", value).apply()

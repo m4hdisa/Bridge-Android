@@ -16,6 +16,7 @@ enum class WayKind(val label: String, val id: String) {
     Opera("Opera", "opera"),
     VeePN("VeePN", "veepn"),
     VpnGate("VPN Gate", "vpngate"),
+    Lantern("Lantern", "lantern"),
     Tor("Tor", "tor"),
     ;
 
@@ -65,7 +66,7 @@ object Ways {
     const val CHAIN = "way:chain"
 
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
-    val FREE = listOf(WayKind.Psiphon, WayKind.Opera, WayKind.VeePN, WayKind.VpnGate, WayKind.Tor)
+    val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Opera, WayKind.VeePN, WayKind.VpnGate, WayKind.Tor)
 
     /** What Store.selected holds for a way. */
     fun idOf(kind: WayKind): String = when (kind) {
@@ -83,8 +84,11 @@ object Ways {
     /** Whether this choice is one of the free ways, or the advanced connection, and not a server of the user's own. */
     fun isWay(selected: String): Boolean = selected == CHAIN || kindOf(selected) != null
 
-    /** Whether `inner` can run inside `outer`. A network inside itself adds nothing. */
-    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner
+    /**
+     * Whether `inner` can run inside `outer`. A network inside itself adds nothing. Lantern's core
+     * reaches its servers only on the phone's own line, so it never runs inside another (as on Windows).
+     */
+    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner != WayKind.Lantern
 
     /** Tunnels worth trying first, outer then inner; the reasons are in strings.xml (way_why_*). */
     val PRESETS = listOf(
@@ -96,7 +100,10 @@ object Ways {
         WayKind.Warp to WayKind.Tor,
     )
 
-    /** The places each network offers; VeePN's and VPN Gate's come from the network (FreeWays.places) and Firefox VPN's from its core. */
+    /** What Lantern's free servers offered from Iran on 2026-12-18, shown until it gives its own list. */
+    val LANTERN_COUNTRIES = listOf("DE", "NL", "SE")
+
+    /** The places each network offers; VeePN's, VPN Gate's and Lantern's come from the network (FreeWays.places) and Firefox VPN's from its core. */
     val TOR_COUNTRIES = listOf("DE", "NL", "US", "FR", "SE", "CH", "AT", "GB", "PL", "RO", "FI", "CA")
     val OPERA_REGIONS = listOf("EU", "AM", "AS")
 
@@ -114,7 +121,7 @@ object Ways {
      * The order to try relays in. A way picked by itself goes by itself: the own line always has the
      * first go, then the relay that worked last. Only one that just died, also the own line, waits for the end.
      */
-    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null): List<WayKind?> = RELAYS.filter { it != inner }.sortedBy { r ->
+    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null): List<WayKind?> = RELAYS.filter { it != inner && (it == null || canNest(it, inner)) }.sortedBy { r ->
         when {
             dead != null && r == dead.kind -> 3
             r == null -> 0
@@ -126,9 +133,12 @@ object Ways {
     /** VPN Gate is only tried alone and inside the fast ways that carry it best. */
     private val CARRIES_GATE = setOf(WayKind.Warp, WayKind.Firefox, WayKind.Opera, WayKind.VeePN)
 
-    /** What the full test tries: each free way alone, then each inside each other, the ones worth trying first in front. */
+    /**
+     * What the full test tries: each free way alone, then each inside each other, the ones worth trying
+     * first in front. Lantern only alone: one Lantern runs at a time, and each try spends its daily allowance.
+     */
     fun toTest(kinds: List<WayKind>): List<List<Hop>> {
-        fun fits(outer: WayKind, inner: WayKind) = outer != inner && outer != WayKind.VpnGate && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
+        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer != WayKind.Lantern && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
         val pairs = kinds.flatMap { o -> kinds.filter { fits(o, it) }.map { o to it } }.sortedBy { if (it in PRESETS) 0 else 1 }
         return kinds.map { listOf(Hop(it)) } + pairs.map { (o, i) -> listOf(Hop(o), Hop(i)) }
     }

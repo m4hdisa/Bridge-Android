@@ -40,6 +40,11 @@ class WaysTest {
         assertNull(Ways.relayOrder(WayKind.Opera, dead = Ways.Past(null)).last())
         // Never the user's monthly Firefox VPN data, nor a volunteer's server, unless chosen.
         for (kind in WayKind.entries) assertTrue(Ways.relayOrder(kind).none { it == WayKind.Firefox || it == WayKind.VpnGate || it == kind })
+        // Lantern only on the phone's own line, and never a relay of its own accord.
+        assertEquals(listOf(null), Ways.relayOrder(WayKind.Lantern))
+        for (kind in WayKind.entries) assertTrue(WayKind.Lantern !in Ways.relayOrder(kind))
+        assertFalse(Ways.canNest(WayKind.Warp, WayKind.Lantern))
+        assertTrue(Ways.canNest(WayKind.Lantern, WayKind.Opera))
     }
 
     @Test
@@ -48,6 +53,7 @@ class WaysTest {
         assertEquals(WayKind.entries.size, all.count { it.size == 1 })
         assertEquals(Ways.PRESETS.toSet(), all.filter { it.size == 2 }.take(Ways.PRESETS.size).map { it[0].kind to it[1].kind }.toSet())
         assertTrue(all.none { it.size == 2 && (it[0].kind == it[1].kind || it[0].kind == WayKind.VpnGate) })
+        assertTrue(all.none { it.size == 2 && WayKind.Lantern in it.map { h -> h.kind } })
         assertEquals(all.size, all.toSet().size)
     }
 

@@ -65,6 +65,7 @@ private fun lineOf(kind: WayKind) = when (kind) {
     WayKind.Opera -> R.string.way_opera
     WayKind.VeePN -> R.string.way_veepn
     WayKind.VpnGate -> R.string.way_vpngate
+    WayKind.Lantern -> R.string.way_lantern
     else -> R.string.way_tor
 }
 
@@ -73,6 +74,7 @@ private fun moreOf(kind: WayKind) = when (kind) {
     WayKind.Opera -> R.string.way_opera_more
     WayKind.VeePN -> R.string.way_veepn_more
     WayKind.VpnGate -> R.string.way_vpngate_more
+    WayKind.Lantern -> R.string.way_lantern_more
     else -> R.string.way_tor_more
 }
 
@@ -107,7 +109,8 @@ internal fun WaysBox(model: AppModel, onPick: (WayPick) -> Unit) {
             val failed = failedInTest(model, kind)
             WayRow(model.selected == id, { WayMark(kind, 24.dp) }, kind.label, stringResource(if (failed) R.string.way_failed_test else lineOf(kind)), failed, open == id, { tap(id) }) {
                 ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
-                RelayRow(model, kind, onPick)
+                // Lantern only uses the phone's own line, so there is no relay to choose.
+                if (kind != WayKind.Lantern) RelayRow(model, kind, onPick)
                 val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate) "" else " " + stringResource(R.string.way_no_udp)
                 Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
                 if (kind == WayKind.Tor) TorBridges(model)

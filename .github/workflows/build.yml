@@ -2,7 +2,8 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    # test-* branches build the private test versions (in Bridge-Android-dev).
+    branches: [main, 'test-*']
   workflow_dispatch:
 
 env:
@@ -71,10 +72,49 @@ jobs:
           compression-level: 0
           retention-days: 2
 
+  lantern:
+    name: Lantern's core
+    runs-on: ubuntu-latest
+    env:
+      # Lantern's own client core, the commit the Windows app builds too.
+      RADIANCE_COMMIT: 2a209d3
+    steps:
+      - uses: actions/checkout@v5
+      - name: Reuse the build if this commit was already built
+        id: cached
+        uses: actions/cache@v4
+        with:
+          path: lantern-out
+          key: lantern-${{ env.RADIANCE_COMMIT }}-${{ hashFiles('native/lantern/main.go', '.github/get-lantern.sh') }}-v1
+      - name: Set up Go
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Set up the Android NDK
+        if: steps.cached.outputs.cache-hit != 'true'
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+      - name: Build Lantern's core for each ABI
+        if: steps.cached.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: bash .github/get-lantern.sh
+      - name: Keep it for the next job
+        uses: actions/upload-artifact@v4
+        with:
+          name: lantern
+          path: lantern-out
+          compression-level: 0
+          retention-days: 2
+
   apk:
     name: Test and build the APKs
     runs-on: ubuntu-latest
-    needs: libbox
+    needs: [libbox, lantern]
     steps:
       - uses: actions/checkout@v5
       - name: Get the sing-box library
@@ -103,6 +143,17 @@ jobs:
           cache: false
       - name: Build the free-network client and the relay, and get Tor, checked against known hashes
         run: bash .github/get-free.sh
+      - name: Get Lantern's core
+        uses: actions/download-artifact@v5
+        with:
+          name: lantern
+          path: lantern-out
+      - name: Put Lantern's core with the other programs
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do install -m 755 "lantern-out/$abi/liblantern.so" "app/src/main/jniLibs/$abi/liblantern.so"; done
+          cp lantern-out/LICENSE-GPL-3.0.txt app/src/main/assets/licenses/LICENSE-GPL-3.0-lantern.txt
+          cp lantern-out/LANTERN-SOURCE.txt app/src/main/assets/licenses/
+          ls -l app/src/main/jniLibs/*/liblantern.so
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
