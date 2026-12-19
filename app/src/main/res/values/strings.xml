@@ -398,7 +398,7 @@
     <string name="way_lantern_more">Bridge runs Lantern\'s open-source client core (radiance, GPL-3.0) as it is; Lantern fetches its servers through its own ways past filtering. It works only on your own internet, not inside another tunnel. Lantern gives each device 512 MB a day for free; when it runs out, pick another way until it renews. Not made or endorsed by Lantern.</string>
     <string name="way_tor_more">Traffic passes three relays, so no single one knows both you and the site. Bridge tries Tor directly, through tested bridges and through snowflake side by side, and keeps the first that carries traffic; next time it starts with that one. Some sites refuse Tor users or ask them extra questions. Not endorsed by the Tor Project.</string>
     <string name="way_proton">Proton VPN with your own Proton account; the free plan is enough.</string>
-    <string name="way_proton_more">Proton VPN's WireGuard servers, with your own Proton account; the free plan has no data limit. Bridge keeps only the sign-in, never your password. WireGuard works only on your own internet, not inside another tunnel, and some networks block it. Not made or endorsed by Proton.</string>
+    <string name="way_proton_more">Proton VPN\'s WireGuard servers, with your own Proton account; the free plan has no data limit. Bridge keeps only the sign-in, never your password. WireGuard works only on your own internet, not inside another tunnel, and some networks block it. Not made or endorsed by Proton.</string>
     <string name="proton_needs_account">Needs a Proton account</string>
     <string name="proton_email">E-mail or user name</string>
     <string name="proton_password">Password</string>
@@ -410,7 +410,7 @@
     <string name="proton_sign_out">Sign out</string>
     <string name="proton_create">No account? Make a free one on proton.me</string>
     <string name="proton_check">Proton wants to make sure you are a person</string>
-    <string name="proton_failed">Didn't sign in: %1$s</string>
+    <string name="proton_failed">Didn\'t sign in: %1$s</string>
     <string name="way_no_udp">Calls and games that need UDP don\'t work.</string>
     <string name="ways_more">More free ways</string>
     <string name="ways_more_line">Psiphon, Opera, VeePN, VPN Gate, Tor</string>
