@@ -48,7 +48,7 @@ object Proton {
      * since Proton's servers are often reachable where its site isn't.
      */
     fun apiRoute(context: Context, halt: () -> Boolean): Opened? {
-        note(context, "Proton VPN: its API can't be reached from this network, so Bridge reaches it through another way")
+        note(context, "Proton VPN: its site is filtered here, so Bridge reaches it through another of its ways")
         val log = log(context)
         fun works(o: Opened) = Net.pingThroughSocks(o.port, 12_000)
         for (server in Store(context).servers.filter { OwnRelay.usable(it) }.take(2)) {
@@ -95,6 +95,16 @@ object Proton {
         if (servers.isEmpty()) emptyList() else listOf("--dns", servers.joinToString(","))
     }.getOrDefault(emptyList())
 
+    /**
+     * Whether connecting needs Proton's API: not while this phone's key is good for over an hour and
+     * the server list from last time is kept.
+     */
+    fun needsApi(context: Context): Boolean = runCatching {
+        if (!File(dir(context), "servers.json").exists()) return true
+        val expires = JSONObject(File(dir(context), "key.json").readText()).optLong("Expires")
+        expires * 1000 < System.currentTimeMillis() + 3_600_000
+    }.getOrDefault(true)
+
     /** Whether the program's answer means Proton's API couldn't be reached at all. */
     fun unreachable(why: String) = why.contains("didn't answer")
 
@@ -115,18 +125,15 @@ object Proton {
 
         init {
             Thread {
-                // First straight; where Proton's API doesn't answer, through another of Bridge's ways.
+                // Proton's site is filtered in Iran: it is reached through another of Bridge's ways
+                // first, and straight only when none of them opens.
+                onStep(Step.Routing, null)
+                route = apiRoute(context) { cancelled }
+                if (cancelled) return@Thread route?.stop() ?: Unit
+                onStep(Step.Working, null)
                 var why = attempt(user, password)
-                if (why != null && unreachable(why) && !cancelled) {
-                    onStep(Step.Routing, null)
-                    route = apiRoute(context) { cancelled }
-                    if (cancelled) return@Thread route?.stop() ?: Unit
-                    why = if (route == null) "Proton's site doesn't answer on this network, and none of Bridge's ways reached it" else {
-                        onStep(Step.Working, null)
-                        attempt(user, password)
-                    }
-                    route?.stop()
-                }
+                route?.stop()
+                if (why != null && route == null && unreachable(why)) why = "Proton's site doesn't answer on this network, and none of Bridge's ways reached it"
                 if (why != null && !cancelled) onStep(Step.Failed(why), null)
             }.apply { isDaemon = true }.start()
         }
@@ -199,11 +206,11 @@ object Proton {
 
     /** The countries this account can use, as the other networks' places. */
     fun places(context: Context): List<FreePlace> {
-        fun run(route: Opened?) = start(context, listOf("places") + proxyArgs(route)).inputStream.bufferedReader().readText()
-        var out = run(null)
-        if (unreachable(out)) {
-            val route = apiRoute(context) { false }
-            if (route != null) out = try { run(route) } finally { route.stop() }
+        val route = apiRoute(context) { false }
+        val out = try {
+            start(context, listOf("places") + proxyArgs(route)).inputStream.bufferedReader().readText()
+        } finally {
+            route?.stop()
         }
         val line = out.lines().firstOrNull { it.startsWith("BRIDGE-PROTON PLACES ") } ?: run {
             val why = out.lines().firstOrNull { it.startsWith("BRIDGE-PROTON ERROR ") }?.removePrefix("BRIDGE-PROTON ERROR ")

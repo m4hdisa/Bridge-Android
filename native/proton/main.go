@@ -90,7 +90,7 @@ func main() {
 	case "places":
 		err = c.places()
 	case "connect":
-		err = c.connect(*port, strings.ToUpper(*country))
+		err = c.connect(*port, strings.ToUpper(*country), *apiProxy != "")
 	case "logout":
 		c.logout()
 	default:
@@ -628,11 +628,18 @@ func wireguardKey(k ed25519.PrivateKey) []byte {
 // Proton's WireGuard servers answer on these ports; filters often only block the first.
 var wgPorts = []int{51820, 443, 88, 1224, 500, 4500}
 
-func (c *client) connect(port int, country string) error {
+func (c *client) connect(port int, country string, routed bool) error {
 	if port == 0 {
 		return errors.New("--port is needed")
 	}
-	list, err := c.usable()
+	var list []logical
+	var err error
+	if saved, serr := c.saved(); serr == nil && !routed && c.keyValid() {
+		// Proton's site is filtered in places like Iran; with the key and the list from last time it isn't needed.
+		list = saved
+	} else {
+		list, err = c.usable()
+	}
 	if err != nil {
 		var saved []logical
 		var serr error

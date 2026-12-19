@@ -318,17 +318,20 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     fun openProton(location: String, o: Options): Opened {
         if (o.through != null) throw IOException("Proton VPN can only use your own internet, not another tunnel")
         if (Proton.user(context) == null) throw IOException("Sign in to Proton VPN first, on the Servers page")
-        return try {
-            startProton(location, o, null)
-        } catch (e: IOException) {
-            // Proton's API is blocked here and nothing saved could stand in: ask it through another way, then go straight.
-            if (o.cancelled() || e.message?.contains("didn't answer") != true) throw e
-            val route = Proton.apiRoute(context, o.cancelled) ?: throw e
+        // With this phone's key and the saved server list, Proton's site isn't needed: WireGuard goes straight.
+        if (!Proton.needsApi(context)) {
             try {
-                startProton(location, o, route)
-            } finally {
-                route.stop()
+                return startProton(location, o, null)
+            } catch (e: IOException) {
+                if (o.cancelled() || !Proton.unreachable(e.message.orEmpty())) throw e
             }
+        }
+        // Proton's site is filtered here: ask it through another of Bridge's ways, then go straight to the server.
+        val route = Proton.apiRoute(context, o.cancelled)
+        return try {
+            startProton(location, o, route)
+        } finally {
+            route?.stop()
         }
     }
 
