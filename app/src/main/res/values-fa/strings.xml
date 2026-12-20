@@ -381,6 +381,7 @@
     <string name="progress_switch_relay">جواب نداد؛ %1$s از راه %2$s امتحان می‌شود</string>
     <string name="progress_germany">WARP اینجا چیزی رد نمی‌کند؛ خروجی آلمان امتحان می‌شود</string>
     <string name="way_failed">%1$s روی این شبکه وصل نشد. راه دیگری را امتحان کنید یا در صفحه‌ی سرورها تست کامل را بزنید.</string>
+    <string name="way_failed_why">علت: %1$s</string>
     <string name="way_firefox_alone">Psiphon وصل نشد؛ فقط Firefox VPN</string>
     <string name="way_psiphon">برای عبور از فیلترینگ ساخته شده، با کشور دلخواه. بدون حساب.</string>
     <string name="way_opera">VPN داخل مرورگر Opera. بدون حساب و معمولاً سریع.</string>

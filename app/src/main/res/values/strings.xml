@@ -384,6 +384,7 @@
     <string name="progress_switch_relay">No answer; trying %1$s through %2$s</string>
     <string name="progress_germany">WARP carries nothing here; trying an exit in Germany</string>
     <string name="way_failed">%1$s could not connect on this network. Try another way, or run the full test on the Servers page.</string>
+    <string name="way_failed_why">Reason: %1$s</string>
     <string name="way_firefox_alone">Psiphon didn\'t connect; Firefox VPN alone</string>
     <string name="way_psiphon">Made to get around filtering, with the country of your choice. No account.</string>
     <string name="way_opera">The VPN built into the Opera browser. No account, usually fast.</string>

@@ -162,7 +162,9 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     Log.e(TAG, "the way didn't open", e)
                     warpNote("It didn't connect: ${e.message}")
                     val name = Ways.kindOf(store.selected)?.label ?: if (store.selected == Ways.AUTO_FREE) getString(R.string.auto_free_name) else store.chain.joinToString(" → ") { it.kind.label }
-                    if (!stopping) cleanUp(getString(R.string.way_failed, name))
+                    // The way's own reason goes on the card too, so a screenshot says what went wrong.
+                    val why = e.message?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(300)
+                    if (!stopping) cleanUp(getString(R.string.way_failed, name) + if (why.isNullOrBlank() || why == "cancelled") "" else "\n" + getString(R.string.way_failed_why, why))
                     return@synchronized
                 }
                 if (stopping) return@synchronized
