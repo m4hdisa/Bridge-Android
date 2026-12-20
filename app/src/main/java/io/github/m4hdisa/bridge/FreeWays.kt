@@ -302,7 +302,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         if (o.cancelled()) throw IOException("cancelled")
         throw IOException(
             when {
-                ended -> "Lantern stopped${problem.get().takeIf { it.isNotEmpty() }?.let { " (${it.take(160)})" } ?: ""}"
+                ended -> "Lantern stopped${problem.get().takeIf { it.isNotEmpty() }?.let { " (${it.take(400)})" } ?: ""}"
                 ready.get() -> "Lantern connected, but nothing passed through it"
                 else -> "Lantern did not connect within ${LANTERN_READY_MS / 1000} s"
             },
@@ -616,7 +616,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         fun isInstalled(context: Context, kind: WayKind): Boolean {
             val libs = context.applicationInfo.nativeLibraryDir
             return when (kind) {
-                WayKind.Opera, WayKind.VeePN, WayKind.VpnGate -> File(libs, "libfree.so").exists()
+                WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate -> File(libs, "libfree.so").exists()
                 WayKind.Tor -> File(libs, "libtor.so").exists()
                 WayKind.Lantern -> File(libs, "liblantern.so").exists()
                 WayKind.Proton -> File(libs, "libproton.so").exists()

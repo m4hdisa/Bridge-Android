@@ -384,6 +384,8 @@
     <string name="way_firefox_alone">Psiphon وصل نشد؛ فقط Firefox VPN</string>
     <string name="way_psiphon">برای عبور از فیلترینگ ساخته شده، با کشور دلخواه. بدون حساب.</string>
     <string name="way_opera">VPN داخل مرورگر Opera. بدون حساب و معمولاً سریع.</string>
+    <string name="way_onevpn">لوکیشن‌های رایگان 1VPN. بدون حساب.</string>
+    <string name="way_onevpn_more">لوکیشن‌های رایگان افزونه‌ی متن‌باز مرورگر 1VPN، در کشورهای زیاد. Bridge سرورهایش را امتحان می‌کند و سریع‌ترین را نگه می‌دارد. ساخته یا تأییدشده‌ی 1VPN نیست.</string>
     <string name="way_veepn">لوکیشن‌های رایگان VeePN. بدون حساب.</string>
     <string name="way_vpngate">سرورهایی که داوطلب‌ها در سراسر دنیا رایگان در اختیار می‌گذارند، بیشتر در ژاپن و کره. بدون حساب؛ تماس و بازی هم کار می‌کند.</string>
     <string name="way_tor">خصوصی و سخت برای مسدودکردن، ولی کندتر.</string>
@@ -411,7 +413,7 @@
     <string name="proton_failed">وارد نشد: %1$s</string>
     <string name="way_no_udp">تماس‌ها و بازی‌هایی که UDP می‌خواهند کار نمی‌کنند.</string>
     <string name="ways_more">راه‌های رایگان بیشتر</string>
-    <string name="ways_more_line">Psiphon، Opera، VeePN، VPN Gate، Tor</string>
+    <string name="ways_more_line">Psiphon، Opera، VeePN، 1VPN، VPN Gate، Tor</string>
     <string name="way_location">خروجی از</string>
     <string name="way_fastest">سریع‌ترین</string>
     <string name="way_any">هر کشوری</string>

@@ -387,6 +387,8 @@
     <string name="way_firefox_alone">Psiphon didn\'t connect; Firefox VPN alone</string>
     <string name="way_psiphon">Made to get around filtering, with the country of your choice. No account.</string>
     <string name="way_opera">The VPN built into the Opera browser. No account, usually fast.</string>
+    <string name="way_onevpn">1VPN's free locations. No account.</string>
+    <string name="way_onevpn_more">The free locations of 1VPN's open-source browser extension, in many countries. Bridge tries their servers and keeps the fastest. Not made or endorsed by 1VPN.</string>
     <string name="way_veepn">VeePN\'s free locations. No account.</string>
     <string name="way_vpngate">Servers that volunteers around the world lend for free, mostly in Japan and Korea. No account; calls and games work too.</string>
     <string name="way_tor">Private and hard to block, but slower.</string>
@@ -414,7 +416,7 @@
     <string name="proton_failed">Didn\'t sign in: %1$s</string>
     <string name="way_no_udp">Calls and games that need UDP don\'t work.</string>
     <string name="ways_more">More free ways</string>
-    <string name="ways_more_line">Psiphon, Opera, VeePN, VPN Gate, Tor</string>
+    <string name="ways_more_line">Psiphon, Opera, VeePN, 1VPN, VPN Gate, Tor</string>
     <string name="way_location">Leaves from</string>
     <string name="way_fastest">Fastest</string>
     <string name="way_any">Any country</string>

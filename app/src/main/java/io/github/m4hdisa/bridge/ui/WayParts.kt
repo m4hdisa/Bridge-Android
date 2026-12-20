@@ -114,6 +114,7 @@ fun WayMark(kind: WayKind, size: Dp = 22.dp) {
                 drawOval(Color(0xFFFA3A4B), Offset(4 * u, 3 * u), Size(16 * u, 18 * u), style = Stroke(4 * u))
             }
             WayKind.VeePN -> SvgLogo("veepn", size)
+            WayKind.OneVPN -> Image(painterResource(R.drawable.ic_onevpn), null, Modifier.size(size))
             WayKind.VpnGate -> Canvas(Modifier.size(size)) {
                 scale(this.size.width / 24, Offset.Zero) { drawPath(GATE, Color(0xFF2BB3C0), style = Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
             }
@@ -161,7 +162,7 @@ fun placesOf(model: AppModel, kind: WayKind): List<PlaceOption> {
             PlaceOption(it, it, countryName(it))
         }
         WayKind.Proton -> listOf(fastest) + model.offered[kind].orEmpty().map { it.code }.distinct().map { PlaceOption(it, it, countryName(it)) }
-        WayKind.VeePN, WayKind.VpnGate -> listOf(fastest) + model.offered[kind].orEmpty().distinctBy { it.code }.map { p ->
+        WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate -> listOf(fastest) + model.offered[kind].orEmpty().distinctBy { it.code }.map { p ->
             val country = p.country?.let { countryName(it) }
             PlaceOption(p.code, p.country, country ?: p.name, p.name.takeIf { country != null && it.isNotEmpty() && !it.equals(country, true) })
         }

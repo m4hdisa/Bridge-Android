@@ -57,7 +57,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
         if (!free.installed(hop.kind)) throw IOException("${hop.kind.label} isn't available on this phone")
         val o = FreeWays.Options(through, inside?.id, apart, say, halt)
         val opened = when (hop.kind) {
-            WayKind.Opera, WayKind.VeePN, WayKind.VpnGate -> free.openNetwork(hop.kind, hop.location, o)
+            WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate -> free.openNetwork(hop.kind, hop.location, o)
             WayKind.Tor -> free.openTor(hop.location, o)
             WayKind.Lantern -> free.openLantern(hop.location, o)
             WayKind.Proton -> free.openProton(hop.location, o)

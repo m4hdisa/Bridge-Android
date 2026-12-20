@@ -1,7 +1,7 @@
 // bridge-free.exe: free VPN networks behind one local SOCKS5 port, and a tester for Tor bridges.
 //
-//	bridge-free opera|veepn|vpngate|riseup --bind 127.0.0.1:1080 --dir <state folder> [--region EU] [--api-proxy 127.0.0.1:9050] [--upstream 127.0.0.1:1080]
-//	bridge-free opera|veepn|vpngate|riseup --locations --dir <state folder>
+//	bridge-free opera|veepn|onevpn|vpngate|riseup --bind 127.0.0.1:1080 --dir <state folder> [--region EU] [--api-proxy 127.0.0.1:9050] [--upstream 127.0.0.1:1080]
+//	bridge-free opera|veepn|onevpn|vpngate|riseup --locations --dir <state folder>
 //	bridge-free bridges --lyrebird <exe> --file <bridge lines> --dir <state folder> [--want 6]
 //
 // Opera and VeePN are plain HTTPS proxies: a TLS connection, then CONNECT with a user name and
@@ -76,7 +76,7 @@ type Network interface {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: bridge-free opera|veepn|vpngate|riseup|bridges --dir <folder> ...")
+		fmt.Fprintln(os.Stderr, "usage: bridge-free opera|veepn|onevpn|vpngate|riseup|bridges --dir <folder> ...")
 		os.Exit(2)
 	}
 	kind := os.Args[1]
@@ -134,6 +134,8 @@ func main() {
 		network = newOpera(route)
 	case "veepn":
 		network = newVeePN(route)
+	case "onevpn":
+		network = newOneVPN(route)
 	case "vpngate", "riseup":
 		runTunnels(ctx, kind, *region, *dir, *bind, *lyrebird, *list, *upstream != "", route, fail)
 		return

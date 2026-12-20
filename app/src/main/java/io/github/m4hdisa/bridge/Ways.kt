@@ -15,6 +15,7 @@ enum class WayKind(val label: String, val id: String) {
     Psiphon("Psiphon", "psiphon"),
     Opera("Opera", "opera"),
     VeePN("VeePN", "veepn"),
+    OneVPN("1VPN", "onevpn"),
     VpnGate("VPN Gate", "vpngate"),
     Lantern("Lantern", "lantern"),
     Proton("Proton VPN", "proton"),
@@ -71,7 +72,7 @@ object Ways {
     const val CHAIN = "way:chain"
 
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
-    val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.VpnGate, WayKind.Tor)
+    val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Tor)
 
     /**
      * Ways that only go over the phone's own line, never inside another tunnel: Lantern's core reaches
@@ -123,7 +124,7 @@ object Ways {
      * VPN, which spends the user's monthly data, nor VPN Gate, whose servers belong to volunteers
      * who may log who connects: those only when chosen.
      */
-    private val RELAYS = listOf(null, WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.Tor)
+    private val RELAYS = listOf(null, WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.Tor)
 
     /** What went before: `kind` null is the phone's own line. */
     data class Past(val kind: WayKind?)
@@ -142,7 +143,7 @@ object Ways {
     }
 
     /** VPN Gate is only tried alone and inside the fast ways that carry it best. */
-    private val CARRIES_GATE = setOf(WayKind.Warp, WayKind.Firefox, WayKind.Opera, WayKind.VeePN)
+    private val CARRIES_GATE = setOf(WayKind.Warp, WayKind.Firefox, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN)
 
     /**
      * What the full test tries: each free way alone, then each inside each other, the ones worth trying

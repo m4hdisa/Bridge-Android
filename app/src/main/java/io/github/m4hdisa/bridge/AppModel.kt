@@ -266,7 +266,7 @@ class AppModel(context: Context) {
         work.execute {
             val last = WayTester(app, waysLog) {}.last()
             val bridges = runCatching { freeWays.ownBridges }.getOrDefault(emptyList())
-            val known = listOf(WayKind.VeePN, WayKind.VpnGate, WayKind.Lantern, WayKind.Proton).associateWith { freeWays.knownPlaces(it) }.filterValues { it.isNotEmpty() }
+            val known = listOf(WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Lantern, WayKind.Proton).associateWith { freeWays.knownPlaces(it) }.filterValues { it.isNotEmpty() }
             ui {
                 if (wayTest == null) wayTest = last
                 torBridges = bridges
@@ -1020,7 +1020,7 @@ class AppModel(context: Context) {
 
     /** Asks VeePN, VPN Gate or Lantern for its locations, when they aren't known yet. */
     fun findPlaces(kind: WayKind) {
-        if (kind != WayKind.VeePN && kind != WayKind.VpnGate && kind != WayKind.Lantern && kind != WayKind.Proton || offered[kind]?.isNotEmpty() == true || kind in findingPlaces) return
+        if (kind != WayKind.VeePN && kind != WayKind.OneVPN && kind != WayKind.VpnGate && kind != WayKind.Lantern && kind != WayKind.Proton || offered[kind]?.isNotEmpty() == true || kind in findingPlaces) return
         if (kind == WayKind.Proton && protonUser == null) return
         findingPlaces = findingPlaces + kind
         work.execute {

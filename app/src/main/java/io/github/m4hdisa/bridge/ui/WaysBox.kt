@@ -76,6 +76,7 @@ private fun lineOf(kind: WayKind) = when (kind) {
     WayKind.Psiphon -> R.string.way_psiphon
     WayKind.Opera -> R.string.way_opera
     WayKind.VeePN -> R.string.way_veepn
+    WayKind.OneVPN -> R.string.way_onevpn
     WayKind.VpnGate -> R.string.way_vpngate
     WayKind.Lantern -> R.string.way_lantern
     WayKind.Proton -> R.string.way_proton
@@ -86,6 +87,7 @@ private fun moreOf(kind: WayKind) = when (kind) {
     WayKind.Psiphon -> R.string.way_psiphon_more
     WayKind.Opera -> R.string.way_opera_more
     WayKind.VeePN -> R.string.way_veepn_more
+    WayKind.OneVPN -> R.string.way_onevpn_more
     WayKind.VpnGate -> R.string.way_vpngate_more
     WayKind.Lantern -> R.string.way_lantern_more
     WayKind.Proton -> R.string.way_proton_more

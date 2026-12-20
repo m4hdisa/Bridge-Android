@@ -56,6 +56,8 @@ cat > "$licenses/FREE-SOURCE.txt" <<NOTE
 libfree.so and libhello.so: part of Bridge (GPL-3.0-or-later), source in native/free and native/hello.
 How Opera's and VeePN's services are spoken to follows opera-proxy (github.com/Snawoot/opera-proxy and
   github.com/Alexey71/opera-proxy, MIT) and VPeeN (github.com/SirBNL/VPeeN, MIT).
+1VPN's free servers and its free sign-in come from its own open-source browser extension
+  (github.com/1vpn/browser-extension, GPL-3.0). Bridge is not made or endorsed by 1VPN.
 VPN Gate's servers are found through the list it publishes for clients of one's own (vpngate.net),
   and reached with an OpenVPN client of Bridge's own, written for it.
 Built on gVisor (gvisor.dev) and github.com/google/btree, both Apache-2.0 (Copyright The gVisor Authors,

@@ -212,7 +212,7 @@ The APK includes these programs, all unmodified; their licenses are in it. Bridg
 - Proton VPN, with the user's own Proton account: Bridge's own client (`native/proton`) signs in with [go-srp](https://github.com/ProtonMail/go-srp) (MIT) and connects with [wireguard-go](https://git.zx2c4.com/wireguard-go) (MIT), as Proton's own apps ([ProtonVPN](https://github.com/ProtonVPN), GPL-3.0) do. Bridge is not made or endorsed by Proton.
 - [Tor](https://gitlab.torproject.org/tpo/core/tor) and [lyrebird](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird), from the Tor Project's Tor Expert Bundle.
 
-Bridge's own programs in `native/` reach Opera's, VeePN's and VPN Gate's free services (built on [gVisor](https://gvisor.dev), Apache-2.0) and hide WARP's server name. Bridge is not made, sponsored or endorsed by Opera, VeePN, the VPN Gate project or the Tor Project.
+Bridge's own programs in `native/` reach Opera's, VeePN's, 1VPN's and VPN Gate's free services (built on [gVisor](https://gvisor.dev), Apache-2.0) and hide WARP's server name. Bridge is not made, sponsored or endorsed by Opera, VeePN, 1VPN, the VPN Gate project or the Tor Project.
 
 Also used:
 
