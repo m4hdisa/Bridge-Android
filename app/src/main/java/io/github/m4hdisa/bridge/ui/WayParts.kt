@@ -292,8 +292,8 @@ private fun networkLine(model: AppModel, kind: WayKind): String? = when {
 private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     val now = model.relays[kind] ?: Relay.AUTO
-    // Firefox VPN goes straight unless told otherwise; Lantern only ever does.
-    val auto = kind != WayKind.Firefox && kind !in Ways.ALONE
+    // Firefox VPN and Lantern go straight unless told otherwise.
+    val auto = kind !in Ways.STRAIGHT_UNLESS_CHOSEN
     fun choose(r: Relay) {
         model.changeRelay(kind, r)
         onPick(null)
@@ -311,8 +311,8 @@ private fun Relays(model: AppModel, kind: WayKind, onPick: (WayPick?) -> Unit) {
         items(model.ways.filter { Ways.canNest(it, kind) }) { k ->
             PickRow(now.kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) { choose(Relay(k, location = if (now.kind == k) now.location else "")) }
         }
-        // The user's own v2ray servers, as on Windows; Lantern never runs inside anything.
-        val own = if (kind in Ways.ALONE) emptyList() else model.servers.filter { OwnRelay.usable(it) }
+        // The user's own v2ray servers, as on Windows.
+        val own = model.servers.filter { OwnRelay.usable(it) }
         if (own.isNotEmpty()) item {
             Spacer(Modifier.height(10.dp))
             SheetTitle(stringResource(R.string.way_relay_yours), stringResource(R.string.way_relay_yours_hint))
@@ -329,16 +329,11 @@ private fun Networks(model: AppModel, index: Int, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item { SheetTitle(stringResource(if (index == 0) R.string.way_relay else R.string.chain_tunnel)) }
-        // Lantern can carry another tunnel, but never runs inside one; Proton VPN only inside one that carries UDP.
-        val inner = model.chain[1].kind
-        val outer = model.chain[0].kind
-        items(model.ways.filter { if (index == 0) inner !in Ways.NEEDS_UDP || it in Ways.CARRIES_UDP || it == inner else it !in Ways.ALONE && (it !in Ways.NEEDS_UDP || outer in Ways.CARRIES_UDP) }) { k ->
+        // Every way, in both parts. One that can't go with the other part (Proton VPN inside a TCP-only
+        // relay) changes that part to one that fits, WARP first; the same network twice changes places.
+        items(model.ways) { k ->
             PickRow(model.chain[index].kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) {
-                val here = model.chain[index]
-                val other = model.chain[1 - index]
-                // The same network twice adds nothing: then the two change places.
-                val (mine, its) = if (other.kind == k) other to here else (if (here.kind == k) here else Hop(k)) to other
-                model.changeChain(if (index == 0) listOf(mine, its) else listOf(its, mine))
+                model.changeChain(Ways.pickInChain(model.chain, index, k))
                 onPick(null)
             }
         }
@@ -386,12 +381,12 @@ fun ConnectionPath(model: AppModel, onPick: (WayPick) -> Unit) {
         Node(Modifier.semantics { contentDescription = you }) {
             if (model.homeCountry != null) RoundFlag(model.homeCountry, 22.dp) else Icon(Icons.Smartphone, null, Modifier.size(17.dp), tint = Bridge.mutedForeground)
         }
-        if (model.pro && kind != null && kind !in Ways.ALONE && !relayed) {
+        if (model.pro && kind != null && !relayed) {
             PathLine(starting, model.running, Modifier.weight(1f))
             val label = stringResource(R.string.way_relay)
             Node(Modifier.clickable { onPick(WayPick.RelayFor(kind)) }.semantics { contentDescription = label }, pickable = true) {
                 if (relay?.server != null) Icon(Icons.Server, null, Modifier.size(16.dp), tint = Bridge.brand)
-                else if (kind != WayKind.Firefox && relay?.none != true) Icon(Icons.Sparkles, null, Modifier.size(16.dp), tint = Bridge.brand) else DirectionalIcon(Icons.ArrowRight, null, Modifier.size(16.dp))
+                else if (kind !in Ways.STRAIGHT_UNLESS_CHOSEN && relay?.none != true) Icon(Icons.Sparkles, null, Modifier.size(16.dp), tint = Bridge.brand) else DirectionalIcon(Icons.ArrowRight, null, Modifier.size(16.dp))
             }
         }
         hops.forEachIndexed { i, hop ->
@@ -497,10 +492,10 @@ fun youNode(model: AppModel): PathNode {
 /** A free way's path: you, its relay when it has one, the way itself, and where it leaves. */
 @Composable
 fun wayPathNodes(model: AppModel, kind: WayKind): List<PathNode> {
-    val relay = (model.relays[kind] ?: Relay.AUTO).let { if (kind in Ways.ALONE) Relay.NONE else it }
+    val relay = model.relays[kind] ?: Relay.AUTO
     val server = relay.server?.let { id -> model.servers.firstOrNull { it.id == id } }
-    // Firefox VPN goes straight unless a relay is chosen; "automatic" means none for it.
-    val hasRelay = !relay.none && (relay.kind != null || server != null || kind != WayKind.Firefox)
+    // Firefox VPN and Lantern go straight unless a relay is chosen; "automatic" means none for them.
+    val hasRelay = !relay.none && (relay.kind != null || server != null || kind !in Ways.STRAIGHT_UNLESS_CHOSEN)
     val insideRelay = relay.kind != null || server != null
     val relayName = stringResource(R.string.way_relay)
     return buildList {

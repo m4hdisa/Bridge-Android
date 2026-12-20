@@ -478,7 +478,6 @@
     <string name="config_relay_default">مثل بقیه‌ی کانفیگ‌ها</string>
     <string name="config_relay_default_line">الان: %1$s</string>
     <string name="config_relay_yours">کانفیگ شما</string>
-    <string name="relay_own_internet">فقط اینترنت خودتان</string>
     <string name="chain_title">اتصال پیشرفته</string>
     <string name="chain_line">یک تونل داخل تونل دیگر، به دلخواه شما</string>
     <string name="chain_hint">هر قسمت مسیر را خودتان انتخاب کنید. اینترنت شما فقط رله را می‌بیند و سایت‌ها فقط خروجی تونل را.</string>

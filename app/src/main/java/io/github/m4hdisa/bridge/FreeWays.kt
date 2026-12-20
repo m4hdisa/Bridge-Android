@@ -226,9 +226,19 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
      * shouldn't share. Null when another one is still running.
      */
     private fun runLantern(args: List<String>, onLine: (String) -> Unit): Process? = synchronized(LANTERN_LOCK) {
-        if (lantern?.let { Programs.exitCode(it) == null } == true) return null
+        val listing = "--list" in args
+        lantern?.takeIf { Programs.exitCode(it) == null }?.let { running ->
+            // A connection doesn't wait for, or fail on, a run that only asks for the countries (Windows
+            // never makes it wait either): that one ends. Another connection's Lantern stays.
+            if (listing || !lanternListing) return null
+            end(running)
+            runCatching { running.waitFor(2, TimeUnit.SECONDS) }
+        }
         lanternDir.mkdirs()
-        run(listOf(lanternExe.path) + args + listOf("--data", lanternDir.path) + realNetwork(), onLine = onLine).also { lantern = it }
+        run(listOf(lanternExe.path) + args + listOf("--data", lanternDir.path) + realNetwork(), onLine = onLine).also {
+            lantern = it
+            lanternListing = listing
+        }
     }
 
     /**
@@ -263,17 +273,27 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     }
 
     /**
-     * Lantern's own client core (radiance, unmodified) as a local SOCKS/HTTP proxy: it fetches its
-     * servers through its own ways past filtering, on the phone's own line only. As on Windows (openLantern).
+     * Lantern's own client core (radiance) as a local SOCKS/HTTP proxy: it fetches its servers through
+     * its own ways past filtering. Inside a relay (`o.through`), its servers are dialled through that
+     * relay's local SOCKS port (--through; Bridge's small hook inside radiance), and that run keeps its
+     * files apart from the one without a relay. As on Windows (openLantern).
      */
     fun openLantern(location: String, o: Options): Opened {
-        if (o.through != null) throw IOException("Lantern can only use your own internet, not another tunnel")
         val port = Programs.freePort()
-        note("Lantern: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}")
+        note("Lantern: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}${o.through?.let { " through local SOCKS $it" } ?: ""}")
         val ready = AtomicBoolean(false)
         val problem = AtomicReference("")
-        val args = listOf("--port", "$port", "--timeout", "${LANTERN_READY_MS / 1000}s") + (if (location.isNotEmpty()) listOf("--country", location) else emptyList())
+        // Its last lines, and a Go crash's first line, for when it stops without saying why.
+        val tail = ArrayDeque<String>()
+        val crash = AtomicReference("")
+        val args = listOf("--port", "$port", "--timeout", "${LANTERN_READY_MS / 1000}s") + (if (location.isNotEmpty()) listOf("--country", location) else emptyList()) +
+            (o.through?.let { listOf("--through", "127.0.0.1:$it") } ?: emptyList())
         val p = runLantern(args) { line ->
+            if (line.isNotBlank() && !line.startsWith("BRIDGE-LANTERN ")) synchronized(tail) {
+                tail.addLast(line.trim())
+                while (tail.size > LANTERN_TAIL) tail.removeFirst()
+            }
+            if (crash.get().isEmpty() && LANTERN_CRASH.containsMatchIn(line)) crash.set(line.trim())
             when {
                 lanternPlaces(line) -> {}
                 line.startsWith("BRIDGE-LANTERN CAP ") -> runCatching {
@@ -297,12 +317,18 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
             if (ready.get() && Net.pingThroughSocks(port, 10_000)) return Opened(port, p) { end(p) }
             Thread.sleep(250)
         }
-        val ended = Programs.exitCode(p) != null
+        val code = Programs.exitCode(p)
         end(p)
         if (o.cancelled()) throw IOException("cancelled")
+        if (code != null) Thread.sleep(300) // its last lines may still be on their way
+        val last = synchronized(tail) { tail.toList() }
+        if (code != null && last.isNotEmpty()) note("Lantern stopped (exit $code); its last lines:\n${last.joinToString("\n") { "  " + it.take(300) }}")
         throw IOException(
             when {
-                ended -> "Lantern stopped${problem.get().takeIf { it.isNotEmpty() }?.let { " (${it.take(400)})" } ?: ""}"
+                code != null -> {
+                    val why = crash.get().ifEmpty { problem.get() }.ifEmpty { last.lastOrNull().orEmpty() }
+                    "Lantern stopped (${if (why.isNotEmpty()) "${why.take(300)}; " else ""}exit $code)"
+                }
                 ready.get() -> "Lantern connected, but nothing passed through it"
                 else -> "Lantern did not connect within ${LANTERN_READY_MS / 1000} s"
             },
@@ -596,11 +622,17 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         /** The Lantern core running now, if any (see runLantern). */
         @Volatile
         private var lantern: Process? = null
+        /** Whether that one only asks for Lantern's countries (--list). */
+        private var lanternListing = false
         private const val READY_MS = 75_000L
         private const val PLACES_MS = 25_000L
 
         /** Lantern fetches its servers first, which can take a while on a filtered line. */
         private const val LANTERN_READY_MS = 120_000L
+        /** How many of Lantern's last lines go to the log when it stops. */
+        private const val LANTERN_TAIL = 6
+        /** A Go crash's first line: what killed it. */
+        private val LANTERN_CRASH = Regex("^(panic:|fatal error:|runtime: |SIGSEGV|signal )")
         private const val PROTON_READY_MS = 130_000L
         private const val LANTERN_PLACES_MS = 95_000L
 

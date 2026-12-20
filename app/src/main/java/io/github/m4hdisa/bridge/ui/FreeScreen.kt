@@ -64,10 +64,11 @@ fun FreePage(model: AppModel, onPublic: () -> Unit, onPicked: () -> Unit) {
     var pick by remember { mutableStateOf<WayPick?>(null) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var showAll by rememberSaveable { mutableStateOf(false) }
-    // A tile's first tap puts its way in use; every tap opens its box.
+    // A tile's tap puts its way in use; its ⋯ key opens its box. With nothing to use yet (the full
+    // test, Firefox VPN or Proton VPN before signing in), the tap opens the box too.
     fun tap(key: String, id: String?, canUse: Boolean = true) {
-        if (id != null && canUse && model.selected != id) model.pickWay(id)
-        open = key
+        if (id == null || !canUse) open = key
+        else if (model.selected != id) model.pickWay(id)
     }
     fun pickConfig(id: String) {
         model.select(id)
@@ -86,10 +87,10 @@ fun FreePage(model: AppModel, onPublic: () -> Unit, onPicked: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
             item(key = "ways") {
-                FreeTiles(model, kinds) { key ->
+                FreeTiles(model, kinds, { open = it }) { key ->
                     when (key) {
                         "warp" -> tap(key, Warp.ID)
-                        // Signed in, the first tap puts Firefox VPN in use too; before that it only opens.
+                        // Signed in, a tap puts Firefox VPN in use; before that it opens its box.
                         "fox" -> tap(key, Fox.ID, model.foxAccounts?.any { it.ready } == true)
                         "auto" -> tap(key, Ways.AUTO_FREE)
                         "chain" -> tap(key, Ways.CHAIN)
@@ -220,7 +221,7 @@ private fun TileMark(model: AppModel, key: String, ground: androidx.compose.ui.g
  * Free WARP, Firefox VPN and each network two to a row, and the full test across the page.
  */
 @Composable
-private fun FreeTiles(model: AppModel, kinds: List<WayKind>, onTap: (String) -> Unit) {
+private fun FreeTiles(model: AppModel, kinds: List<WayKind>, onMore: (String) -> Unit, onTap: (String) -> Unit) {
     @Composable
     fun tile(key: String, modifier: Modifier) {
         val on = inUse(model, key)
@@ -242,7 +243,8 @@ private fun FreeTiles(model: AppModel, kinds: List<WayKind>, onTap: (String) -> 
             else -> kind?.let { wayTileLine(model, it) }.orEmpty()
         }
         val ground = if (key == "warp" && on) TileOn.compositeOver(Bridge.card) else Bridge.card
-        SmartTile(on, { TileMark(model, key, ground) }, title, line, { onTap(key) }, false, modifier)
+        // The full test has nothing to put in use: its tap opens it, so it needs no ⋯ key.
+        SmartTile(on, { TileMark(model, key, ground) }, title, line, { onTap(key) }, false, modifier, if (key == "test") null else ({ onMore(key) }))
     }
     val paired = buildList {
         if (model.warpAvailable) add("warp")

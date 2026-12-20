@@ -930,7 +930,8 @@ func (t *tunnel) associate(ctx context.Context, c net.Conn) {
 		return
 	}
 	defer local.Close()
-	remote, err := t.net.ListenUDP(&net.UDPAddr{})
+	// Bound to the tunnel's own address: with none, netstack picks no network protocol and panics ("invalid protocol number = 0").
+	remote, err := t.net.ListenUDP(&net.UDPAddr{IP: net.IPv4(10, 2, 0, 2).To4()})
 	if err != nil {
 		return
 	}

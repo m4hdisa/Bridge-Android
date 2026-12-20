@@ -481,7 +481,6 @@
     <string name="config_relay_default">Like your other configs</string>
     <string name="config_relay_default_line">Now: %1$s</string>
     <string name="config_relay_yours">Your config</string>
-    <string name="relay_own_internet">Its own internet only</string>
     <string name="chain_title">Advanced connection</string>
     <string name="chain_line">One tunnel inside another, as you like</string>
     <string name="chain_hint">Choose each part of the way. Your provider sees only the relay; sites see only where the tunnel leaves.</string>

@@ -88,7 +88,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: lantern-out
-          key: lantern-${{ env.RADIANCE_COMMIT }}-${{ hashFiles('native/lantern/*.go', '.github/get-lantern.sh') }}-v1
+          key: lantern-${{ env.RADIANCE_COMMIT }}-${{ hashFiles('native/lantern/*.go', 'native/lantern/radiance/*', '.github/get-lantern.sh') }}-v1
       - name: Set up Go
         if: steps.cached.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5

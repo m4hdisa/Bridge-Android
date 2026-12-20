@@ -5,16 +5,20 @@
 //
 // Usage:
 //
-//	bridge-lantern --port 18090 --data <dir> [--country DE]
+//	bridge-lantern --port 18090 --data <dir> [--country DE] [--through 127.0.0.1:1080]
 //	bridge-lantern --list --data <dir>
 //
 // Prints "BRIDGE-LANTERN PLACES <json>" once Lantern's servers are known (the countries on offer),
 // then "BRIDGE-LANTERN READY <port>" once the tunnel is up. --list stops after the places. Without
 // --country, or when no server of Lantern's is in that country, Lantern picks the server itself.
+// --through dials Lantern's servers through that SOCKS5 proxy (one of Bridge's relays). Such a run
+// keeps its files in <dir>-relay, copied from <dir> at each start and never copied back, so nothing
+// it saves can change how Lantern runs without a relay (test 0.9.13 broke that once).
 // Stops when stdin closes (Bridge quitting) or on Ctrl+C.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -80,6 +84,32 @@ func places(list []*servers.Server) []place {
 	return out
 }
 
+// relaySeeds are the files a relayed run of Lantern starts from: its settings, its last config
+// and server lists, and (off Windows, where radiance keeps it in the registry) its device id.
+var relaySeeds = []string{"settings.json", "config.json", "servers.json", "servers-detours.json", filepath.Join(".lanternsecrets", ".deviceid")}
+
+// relayData makes <own>-relay ready for a run through a relay and returns it: each seed is copied
+// fresh from own, the folder Lantern uses without a relay, which this never writes to. A file that
+// names Bridge's relay hook ("bridge-upstream"), on either side, is never used: with that in its
+// saved servers Lantern can't connect.
+func relayData(own string) string {
+	dir := strings.TrimRight(own, `/\`) + "-relay"
+	_ = os.MkdirAll(filepath.Join(dir, ".lanternsecrets"), 0o755)
+	_ = os.Remove(filepath.Join(dir, "debug-box-options.json"))
+	for _, name := range relaySeeds {
+		dst := filepath.Join(dir, name)
+		if b, err := os.ReadFile(dst); err == nil && bytes.Contains(b, []byte("bridge-upstream")) {
+			_ = os.Remove(dst)
+		}
+		b, err := os.ReadFile(filepath.Join(own, name))
+		if err != nil || bytes.Contains(b, []byte("bridge-upstream")) {
+			continue
+		}
+		_ = os.WriteFile(dst, b, 0o600)
+	}
+	return dir
+}
+
 func main() {
 	port := flag.Int("port", 18090, "local SOCKS/HTTP port")
 	data := flag.String("data", "", "data folder (Lantern's settings and its device id)")
@@ -89,10 +119,17 @@ func main() {
 	ifaceIndex := flag.Int("iface-index", 0, "Android: that interface's index")
 	ifaceType := flag.String("iface-type", "wifi", "Android: wifi, cellular or ethernet")
 	connectFor := flag.Duration("timeout", 3*time.Minute, "how long to wait for a first connection")
+	through := flag.String("through", "", "host:port of a SOCKS5 proxy (a relay of Bridge's) to reach Lantern's servers through")
 	flag.Parse()
 	if *data == "" {
 		fmt.Fprintln(os.Stderr, "--data is required")
 		os.Exit(2)
+	}
+	ownData := *data
+	if *through != "" {
+		// Read by bridge_upstream.go inside radiance whenever it builds or adds servers.
+		_ = os.Setenv("BRIDGE_UPSTREAM_SOCKS", *through)
+		*data = relayData(ownData)
 	}
 	logs := filepath.Join(*data, "logs")
 	_ = os.MkdirAll(logs, 0o755)
@@ -110,7 +147,7 @@ func main() {
 	// Bridge gives the same kind: one random id, made once and kept in the data folder.
 	id := ""
 	if runtime.GOOS == "android" {
-		id = deviceid.Get(*data)
+		id = deviceid.Get(ownData)
 	}
 	be, err := backend.NewLocalBackend(ctx, backend.Options{
 		DeviceID:          id,

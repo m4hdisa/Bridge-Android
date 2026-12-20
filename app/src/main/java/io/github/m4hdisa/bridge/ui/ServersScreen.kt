@@ -75,6 +75,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -420,7 +422,7 @@ private fun configPathNodes(model: AppModel, server: Server): List<PathNode> = b
 
 /** A tile; an open one points down at its box. */
 @Composable
-internal fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, open: Boolean, modifier: Modifier) {
+internal fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, open: Boolean, modifier: Modifier, onMore: (() -> Unit)? = null) {
     val notch = Bridge.brand.copy(alpha = 0.55f)
     Row(
         modifier
@@ -442,7 +444,7 @@ internal fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String,
             .background(if (on) TileOn else Bridge.card)
             .border(1.dp, if (on || open) Bridge.brand.copy(alpha = 0.55f) else Bridge.border, CardShape)
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = if (onMore != null) 0.dp else 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) { lead() }
@@ -450,6 +452,14 @@ internal fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String,
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(line, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Its settings, apart from the tap that puts the way in use.
+        if (onMore != null) {
+            val more = stringResource(R.string.more)
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onMore).semantics { contentDescription = more },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Ellipsis, null, Modifier.size(18.dp), tint = Bridge.mutedForeground) }
         }
     }
 }

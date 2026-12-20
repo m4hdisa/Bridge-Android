@@ -89,7 +89,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
             relay.kind != null && Ways.canNest(relay.kind, hops[0].kind) -> nested(listOf(Hop(relay.kind, relay.location)) + inside(hops[0]), true)
             hops.size > 1 -> nested(hops, false)
             kind == WayKind.Warp -> warp(store.warpLocation, relay.none, onDied)
-            kind == WayKind.Firefox || relay.none -> nested(hops, false)
+            kind in Ways.STRAIGHT_UNLESS_CHOSEN || relay.none -> nested(hops, false)
             else -> relayed(hops[0])
         }
     }

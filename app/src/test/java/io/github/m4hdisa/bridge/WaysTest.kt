@@ -41,10 +41,12 @@ class WaysTest {
         assertNull(Ways.relayOrder(WayKind.Opera, dead = Ways.Past(null)).last())
         // Never the user's monthly Firefox VPN data, nor a volunteer's server, unless chosen.
         for (kind in WayKind.entries) assertTrue(Ways.relayOrder(kind).none { it == WayKind.Firefox || it == WayKind.VpnGate || it == kind })
-        // Lantern only on the phone's own line, and never a relay of its own accord.
+        // Lantern goes inside any TCP way chosen as its relay, but never moves to one by itself, nor is a relay of its own accord.
         assertEquals(listOf(null), Ways.relayOrder(WayKind.Lantern))
+        assertTrue(WayKind.Lantern in Ways.STRAIGHT_UNLESS_CHOSEN)
         for (kind in WayKind.entries) assertTrue(WayKind.Lantern !in Ways.relayOrder(kind))
-        assertFalse(Ways.canNest(WayKind.Warp, WayKind.Lantern))
+        for (k in listOf(WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.Tor, WayKind.Psiphon, WayKind.Firefox)) assertTrue(Ways.canNest(k, WayKind.Lantern))
+        assertFalse(Ways.canNest(WayKind.Lantern, WayKind.Lantern))
         assertTrue(Ways.canNest(WayKind.Lantern, WayKind.Opera))
         // Proton VPN is WireGuard: its own line first, then WARP, which carries UDP; never picked as a relay by itself.
         assertEquals(listOf(null, WayKind.Warp), Ways.relayOrder(WayKind.Proton))
@@ -62,10 +64,28 @@ class WaysTest {
         assertEquals(WayKind.entries.size, all.count { it.size == 1 })
         assertEquals(Ways.PRESETS.toSet(), all.filter { it.size == 2 }.take(Ways.PRESETS.size).map { it[0].kind to it[1].kind }.toSet())
         assertTrue(all.none { it.size == 2 && (it[0].kind == it[1].kind || it[0].kind == WayKind.VpnGate) })
-        assertTrue(all.none { it.size == 2 && WayKind.Lantern in it.map { h -> h.kind } })
+        // Lantern alone and inside WARP only: each try spends its daily allowance.
+        assertEquals(listOf(listOf(Hop(WayKind.Warp), Hop(WayKind.Lantern))), all.filter { it.size == 2 && WayKind.Lantern in it.map { h -> h.kind } })
         // Proton VPN only inside a way that carries its UDP, never around another.
         assertTrue(all.filter { it.size == 2 && WayKind.Proton in it.map { h -> h.kind } }.all { it[1].kind == WayKind.Proton && it[0].kind in Ways.CARRIES_UDP })
         assertEquals(all.size, all.toSet().size)
+    }
+
+    @Test
+    fun `every way can be picked in the advanced connection, the other part changing to fit`() {
+        val chain = listOf(Hop(WayKind.Opera, "EU"), Hop(WayKind.Warp))
+        // Proton VPN as the tunnel inside a TCP-only relay: the relay becomes WARP.
+        assertEquals(listOf(Hop(WayKind.Warp), Hop(WayKind.Proton)), Ways.pickInChain(chain, 1, WayKind.Proton))
+        // Lantern fits inside any TCP relay: the relay stays.
+        assertEquals(listOf(Hop(WayKind.Opera, "EU"), Hop(WayKind.Lantern)), Ways.pickInChain(chain, 1, WayKind.Lantern))
+        // Opera as the relay around Proton VPN: the tunnel becomes WARP.
+        assertEquals(listOf(Hop(WayKind.Opera), Hop(WayKind.Warp)), Ways.pickInChain(listOf(Hop(WayKind.Warp), Hop(WayKind.Proton)), 0, WayKind.Opera))
+        // Lantern as the relay: fine around WARP.
+        assertEquals(listOf(Hop(WayKind.Lantern), Hop(WayKind.Warp)), Ways.pickInChain(chain, 0, WayKind.Lantern))
+        // The same network as the other part: the two change places.
+        assertEquals(listOf(Hop(WayKind.Warp), Hop(WayKind.Opera, "EU")), Ways.pickInChain(chain, 1, WayKind.Opera))
+        // Whatever is picked, the result always nests.
+        for (k in WayKind.entries) for (i in 0..1) Ways.pickInChain(chain, i, k).let { assertTrue("$k at $i: $it", Ways.canNest(it[0].kind, it[1].kind)) }
     }
 
     private fun ok(mbps: Double, ping: Int, vararg kinds: WayKind) = WayTry(kinds.map { Hop(it) }, WayTry.State.Ok, pingMs = ping, jitterMs = 10, mbps = mbps, sites = listOf(SiteCheck("YouTube", SiteCheck.State.Ok)))

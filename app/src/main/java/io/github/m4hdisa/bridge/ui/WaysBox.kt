@@ -117,12 +117,7 @@ private fun AdvancedPart(model: AppModel, kind: WayKind, onPick: (WayPick) -> Un
     var open by rememberSaveable(kind) { mutableStateOf(false) }
     FoldKey(stringResource(R.string.advanced), open) { open = !open }
     if (open) {
-        // Lantern only uses the phone's own line, so there is no relay to choose.
-        if (kind in Ways.ALONE) {
-            Text(stringResource(R.string.way_relay) + ": " + stringResource(R.string.relay_own_internet), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-        } else {
-            RelayRow(model, kind, onPick)
-        }
+        RelayRow(model, kind, onPick)
         PathDiagram(wayPathNodes(model, kind))
     }
 }

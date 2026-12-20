@@ -85,14 +85,18 @@ object Ways {
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
     val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Tor)
 
-    /** Ways that only go over the phone's own line, never inside another tunnel: Lantern's core reaches its servers by itself. */
-    val ALONE = setOf(WayKind.Lantern)
-
     /**
      * Ways that need UDP on the way to their servers: Proton VPN is WireGuard. They only go inside the
      * ways in CARRIES_UDP (and the user's own servers); Psiphon, Opera, VeePN, 1VPN, Tor and Lantern carry TCP only.
      */
     val NEEDS_UDP = setOf(WayKind.Proton)
+
+    /**
+     * Ways whose automatic relay is the phone's own line: they go through a relay only when one is chosen.
+     * Firefox VPN, whose single program can't race relays; Lantern, which runs one at a time, spends its
+     * daily allowance on each try, and without a relay runs exactly as before relays came to it.
+     */
+    val STRAIGHT_UNLESS_CHOSEN = setOf(WayKind.Firefox, WayKind.Lantern)
     val CARRIES_UDP = setOf(WayKind.Warp, WayKind.Firefox)
 
     /** What Store.selected holds for a way. */
@@ -112,10 +116,28 @@ object Ways {
     fun isWay(selected: String): Boolean = selected == CHAIN || selected == AUTO_FREE || kindOf(selected) != null
 
     /**
-     * Whether `inner` can run inside `outer`. A network inside itself adds nothing, and the ways in
-     * ALONE never run inside another (Lantern as on Windows), and those in NEEDS_UDP only inside one that carries UDP.
+     * Whether `inner` can run inside `outer`. A network inside itself adds nothing (one Lantern, or one
+     * Proton VPN, runs at a time), and the ways in NEEDS_UDP only go inside one that carries UDP.
      */
-    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner !in ALONE && (inner !in NEEDS_UDP || outer in CARRIES_UDP)
+    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && (inner !in NEEDS_UDP || outer in CARRIES_UDP)
+
+    /** What takes the other part of the advanced connection when the one picked doesn't fit with it, in this order. */
+    private val FITS_FIRST = listOf(WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.Tor, WayKind.Psiphon, WayKind.OneVPN, WayKind.Firefox)
+
+    /**
+     * The advanced connection after `kind` is picked for part `index` (0 the relay, 1 the tunnel) of
+     * `chain`. Every way can be picked: the same network as the other part makes the two change places,
+     * and one that can't go with the other part (Proton VPN inside a TCP-only relay) changes that part
+     * to one that fits, WARP first.
+     */
+    fun pickInChain(chain: List<Hop>, index: Int, kind: WayKind): List<Hop> {
+        val here = chain[index]
+        val other = chain[1 - index]
+        var (mine, its) = if (other.kind == kind) other to here else (if (here.kind == kind) here else Hop(kind)) to other
+        val fits = { m: WayKind, o: WayKind -> if (index == 0) canNest(m, o) else canNest(o, m) }
+        if (!fits(mine.kind, its.kind)) FITS_FIRST.firstOrNull { it != mine.kind && fits(mine.kind, it) }?.let { its = Hop(it) }
+        return if (index == 0) listOf(mine, its) else listOf(its, mine)
+    }
 
     /** Tunnels worth trying first, outer then inner; the reasons are in strings.xml (way_why_*). */
     val PRESETS = listOf(
@@ -148,7 +170,7 @@ object Ways {
      * The order to try relays in. A way picked by itself goes by itself: the own line always has the
      * first go, then the relay that worked last. Only one that just died, also the own line, waits for the end.
      */
-    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null): List<WayKind?> = RELAYS.filter { it != inner && (it == null || canNest(it, inner)) }.sortedBy { r ->
+    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null): List<WayKind?> = RELAYS.filter { it != inner && (it == null || canNest(it, inner) && inner != WayKind.Lantern) }.sortedBy { r ->
         when {
             dead != null && r == dead.kind -> 3
             r == null -> 0
@@ -162,11 +184,12 @@ object Ways {
 
     /**
      * What the full test tries: each free way alone, then each inside each other, the ones worth trying
-     * first in front. Lantern only alone: one Lantern runs at a time, and each try spends its daily allowance.
-     * Proton VPN only inside the ways that carry its UDP, never around another (its free plan is slow).
+     * first in front. Lantern only alone and inside WARP: each try spends its daily allowance. Proton VPN
+     * only inside the ways that carry its UDP, never around another (its free plan is slow).
      */
     fun toTest(kinds: List<WayKind>): List<List<Hop>> {
-        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer !in ALONE && outer !in NEEDS_UDP && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
+        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer != WayKind.Lantern && outer !in NEEDS_UDP &&
+            (inner != WayKind.VpnGate || outer in CARRIES_GATE) && (inner != WayKind.Lantern || outer == WayKind.Warp)
         val pairs = kinds.flatMap { o -> kinds.filter { fits(o, it) }.map { o to it } }.sortedBy { if (it in PRESETS) 0 else 1 }
         return kinds.map { listOf(Hop(it)) } + pairs.map { (o, i) -> listOf(Hop(o), Hop(i)) }
     }
