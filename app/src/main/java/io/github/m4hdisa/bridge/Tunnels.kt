@@ -79,6 +79,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
 
     /** Opens what `selected` names (one of Ways' ids) and returns where sing-box goes. */
     fun connect(selected: String, store: Store, onDied: () -> Unit): Result {
+        if (selected == Ways.AUTO_FREE) return auto(store, onDied)
         val kind = Ways.kindOf(selected)
         val hops = if (kind == null) store.chain else listOf(Hop(kind, store.placeOf(kind)))
         val relay = if (kind == null) Relay.NONE else store.relayOf(kind)
@@ -91,6 +92,36 @@ class Tunnels(private val context: Context, private val log: File, private val a
             kind == WayKind.Firefox || relay.none -> nested(hops, false)
             else -> relayed(hops[0])
         }
+    }
+
+    /**
+     * Free, automatic: each free way in turn (Ways.autoOrder), with its own location and relay, until one
+     * connects. The one that did is tried first next time.
+     */
+    private fun auto(store: Store, onDied: () -> Unit): Result {
+        val order = Ways.autoOrder(store.lastAuto).filter { FreeWays.isInstalled(context, it) && (it != WayKind.Proton || Proton.user(context) != null) }
+        val missed = mutableListOf<String>()
+        for (kind in order) {
+            if (off()) throw IOException("cancelled")
+            note("Auto: trying ${kind.label}")
+            progress(Step(R.string.progress_auto, listOf(kind.label), listOf(Hop(kind))))
+            try {
+                val result = connect(Ways.idOf(kind), store, onDied)
+                note("Auto: connected through ${kind.label}")
+                store.lastAuto = kind
+                return result
+            } catch (e: IOException) {
+                if (off()) throw e
+                note("Auto: ${kind.label} didn't connect (${e.message})")
+                missed += kind.label
+                // Whatever this try left open goes before the next one starts.
+                for (r in runners) r.stop()
+                for (o in open) o.stop()
+                runners.clear()
+                open.clear()
+            }
+        }
+        throw IOException("none of the free ways connected (${missed.joinToString()})")
     }
 
     /** Free WARP's own locations are about the phone's line; inside another tunnel a Psiphon country is Psiphon there. */

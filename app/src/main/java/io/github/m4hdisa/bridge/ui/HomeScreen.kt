@@ -343,7 +343,7 @@ private fun ServerBox(model: AppModel, onOpen: () -> Unit, onPick: (WayPick) -> 
                 when {
                     warp -> WarpMark(warpShownCode(model), Bridge.card)
                     fox -> FoxMark()
-                    way -> Ways.kindOf(model.selected)?.let { WayMark(it, 24.dp) } ?: Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand)
+                    way -> Ways.kindOf(model.selected)?.let { WayMark(it, 24.dp) } ?: Icon(if (model.selected == Ways.AUTO_FREE) Icons.Sparkles else Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand)
                     auto -> Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand)
                     shown != null -> ServerFlag(shown)
                     else -> Icon(Icons.Globe, null, Modifier.size(20.dp), tint = Bridge.mutedForeground)

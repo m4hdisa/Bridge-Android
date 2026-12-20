@@ -144,6 +144,12 @@ class AppModel(context: Context) {
     var pro by mutableStateOf(store.pro)
         private set
 
+    /** What the user's own configs go through (see Store.through), and whether the free ways' part of the Servers page is folded. */
+    var through by mutableStateOf(store.through)
+        private set
+    var waysFolded by mutableStateOf(store.waysFolded)
+        private set
+
     /** The locations VeePN and VPN Gate offer, once they were asked. */
     var offered by mutableStateOf<Map<WayKind, List<FreePlace>>>(emptyMap())
         private set
@@ -962,6 +968,7 @@ class AppModel(context: Context) {
 
     /** The tunnels the choice means, with a relay the user chose; what Bridge adds by itself shows once it is used. */
     val chosenHops: List<Hop> get() {
+        if (selected == Ways.AUTO_FREE) return VpnState.session?.hops.orEmpty().takeIf { running }.orEmpty()
         val kind = Ways.kindOf(selected) ?: return if (selected == Ways.CHAIN) chain else emptyList()
         val relay = relays[kind]
         val own = Hop(kind, if (kind == WayKind.Warp && (relay?.kind != null || relay?.server != null)) "" else placeOf(kind))
@@ -1011,6 +1018,19 @@ class AppModel(context: Context) {
         store.chain = hops
         chain = hops
         wayChanged(null)
+    }
+
+    /** Puts the user's own configs through a free way (or straight, null); a connection on a config starts again with it. */
+    fun changeThrough(id: String?) {
+        if (id == through) return
+        store.through = id
+        through = id
+        if (!waySelected && status != VpnState.Status.Stopped) reconnect()
+    }
+
+    fun foldWays(folded: Boolean) {
+        store.waysFolded = folded
+        waysFolded = folded
     }
 
     fun changePro(on: Boolean) {

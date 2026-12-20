@@ -71,6 +71,17 @@ object Ways {
     /** What Store.selected holds for the advanced connection, one tunnel inside another. */
     const val CHAIN = "way:chain"
 
+    /** Free, automatic: Bridge tries the free ways in turn and keeps the first that connects (see Tunnels.auto). */
+    const val AUTO_FREE = "way:auto"
+
+    /**
+     * The order Auto tries the free ways in, the one that worked last time first. Never Firefox VPN, which
+     * spends the user's monthly data with Mozilla; Proton VPN only with the user's own account, last.
+     */
+    private val AUTO_ORDER = listOf(WayKind.Warp, WayKind.Psiphon, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.Lantern, WayKind.VpnGate, WayKind.Tor, WayKind.Proton)
+
+    fun autoOrder(last: WayKind?): List<WayKind> = listOfNotNull(last?.takeIf { it in AUTO_ORDER }) + AUTO_ORDER.filter { it != last }
+
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
     val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Tor)
 
@@ -94,7 +105,7 @@ object Ways {
     }
 
     /** Whether this choice is one of the free ways, or the advanced connection, and not a server of the user's own. */
-    fun isWay(selected: String): Boolean = selected == CHAIN || kindOf(selected) != null
+    fun isWay(selected: String): Boolean = selected == CHAIN || selected == AUTO_FREE || kindOf(selected) != null
 
     /**
      * Whether `inner` can run inside `outer`. A network inside itself adds nothing, and the ways in

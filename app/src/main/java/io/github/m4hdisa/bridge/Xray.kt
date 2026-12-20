@@ -283,7 +283,7 @@ object Xray {
      * each port is routed to its own outbound. Xray's own connections leave outside the VPN,
      * because Bridge itself is left out of it.
      */
-    fun config(entries: List<Entry>, user: String, secret: String, logLevel: String = "warning"): JSONObject {
+    fun config(entries: List<Entry>, user: String, secret: String, logLevel: String = "warning", through: Int? = null): JSONObject {
         val inbounds = JSONArray()
         val outbounds = JSONArray()
         val rules = JSONArray()
@@ -298,7 +298,10 @@ object Xray {
             )
             rules.put(JSONObject().put("inboundTag", JSONArray().put("in-$i")).put("outboundTag", "out-$i"))
             val o = JSONObject(e.outbound.toString())
+            // Through a free way (Store.through): the server is reached inside its local SOCKS port.
+            val via = through?.let { JSONObject().put("tag", "through") }
             if (e.relayPort == null) {
+                via?.let { o.put("proxySettings", it) }
                 outbounds.put(o.put("tag", "out-$i"))
                 return@forEachIndexed
             }
@@ -314,9 +317,10 @@ object Xray {
                     .put("protocol", "dokodemo-door")
                     .put("settings", JSONObject().put("address", host).put("port", port).put("network", "tcp,udp")),
             )
-            outbounds.put(JSONObject().put("tag", "relay-out-$i").put("protocol", "freedom"))
+            outbounds.put(JSONObject().put("tag", "relay-out-$i").put("protocol", "freedom").also { r -> via?.let { r.put("proxySettings", it) } })
             rules.put(JSONObject().put("inboundTag", JSONArray().put("relay-in-$i")).put("outboundTag", "relay-out-$i"))
         }
+        through?.let { p -> outbounds.put(JSONObject().put("tag", "through").put("protocol", "socks").put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().put("address", "127.0.0.1").put("port", p))))) }
         // Xray writes its log to its output, which Bridge copies into the connection log.
         return JSONObject()
             // At "info" (the detailed log) every connection is written too.

@@ -147,6 +147,24 @@ class Store(context: Context) {
         get() = Hop.list(prefs.getString("chain", null)).takeIf { it.size == 2 } ?: listOf(Hop(WayKind.Warp), Hop(WayKind.Opera))
         set(value) = prefs.edit().putString("chain", Hop.text(value)).apply()
 
+    /** The free way Auto connected through last time; it is tried first next time. */
+    var lastAuto: WayKind?
+        get() = WayKind.of(prefs.getString("lastAuto", null).orEmpty())
+        set(value) = prefs.edit().putString("lastAuto", value?.id).apply()
+
+    /**
+     * What the user's own configs go through: nothing (null, straight), one of the free ways (Ways.idOf),
+     * or Ways.AUTO_FREE. The free way opens first, then the config connects inside it.
+     */
+    var through: String?
+        get() = prefs.getString("through", null)?.takeIf { it == Ways.AUTO_FREE || Ways.kindOf(it) != null }
+        set(value) = prefs.edit().putString("through", value).apply()
+
+    /** The free ways' part of the Servers page is folded away, for people who only use their own configs. */
+    var waysFolded: Boolean
+        get() = prefs.getBoolean("waysFolded", false)
+        set(value) = prefs.edit().putBoolean("waysFolded", value).apply()
+
     /** The Dashboard's path shows the relay too and lets it be chosen. */
     var pro: Boolean
         get() = prefs.getBoolean("pro", false)

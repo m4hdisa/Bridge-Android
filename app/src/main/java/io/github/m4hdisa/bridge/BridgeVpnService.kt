@@ -161,7 +161,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 } catch (e: IOException) {
                     Log.e(TAG, "the way didn't open", e)
                     warpNote("It didn't connect: ${e.message}")
-                    val name = Ways.kindOf(store.selected)?.label ?: store.chain.joinToString(" → ") { it.kind.label }
+                    val name = Ways.kindOf(store.selected)?.label ?: if (store.selected == Ways.AUTO_FREE) getString(R.string.auto_free_name) else store.chain.joinToString(" → ") { it.kind.label }
                     if (!stopping) cleanUp(getString(R.string.way_failed, name))
                     return@synchronized
                 }
@@ -169,6 +169,24 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 warp = way.warp
                 val spares = if (way.warp?.movable == true) listOf(freePort(), freePort()) else emptyList()
                 input = input.copy(wayPort = way.port, warpSpares = spares, tcpOnly = Net.refusesUdp(way.port))
+            } else if (store.through != null) {
+                // The user's own configs inside a free way: the way opens first.
+                val through = store.through!!
+                val name = Ways.kindOf(through)?.label ?: getString(R.string.auto_free_name)
+                programEnded = false
+                val opening = Tunnels(this, warpLog) { stopping }.also { tunnels = it }
+                opening.progress = { VpnState.progress(it.res, it.args, it.hops) }
+                val carrier = try {
+                    opening.connect(through, store) { programEnded = true }
+                } catch (e: IOException) {
+                    Log.e(TAG, "the way for the configs didn't open", e)
+                    warpNote("Your configs' way didn't connect: ${e.message}")
+                    if (!stopping) cleanUp(getString(R.string.through_failed, name))
+                    return@synchronized
+                }
+                if (stopping) return@synchronized
+                warpNote("Your configs go through ${carrier.hops.joinToString(" › ") { it.kind.label }} (local SOCKS ${carrier.port})")
+                input = input.copy(throughPort = carrier.port)
             }
             VpnState.progress(R.string.progress_starting)
             val forXray = input.servers.filter { it.second.usesXray }
@@ -242,7 +260,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             Xray.Entry(port, pinned, if (Xray.needsRelay(pinned)) freePort() else null)
         }
         return try {
-            xray.start(Xray.config(entries, auth.user, auth.secret, if (detailed) "info" else "warning"), entries.first().port, xrayLog)
+            xray.start(Xray.config(entries, auth.user, auth.secret, if (detailed) "info" else "warning", input.throughPort), entries.first().port, xrayLog)
             input.copy(xrayPorts = ports, xrayAuth = auth, directIps = if (bridgeOnVpn) ips.values.distinct() else emptyList())
         } catch (e: Exception) {
             Log.e(TAG, "Xray failed", e)

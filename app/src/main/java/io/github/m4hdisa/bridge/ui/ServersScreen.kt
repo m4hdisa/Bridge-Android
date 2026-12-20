@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.m4hdisa.bridge.AUTO
 import io.github.m4hdisa.bridge.AppModel
+import io.github.m4hdisa.bridge.Fox
+import io.github.m4hdisa.bridge.WayKind
 import io.github.m4hdisa.bridge.R
 import io.github.m4hdisa.bridge.Pings
 import io.github.m4hdisa.bridge.Server
@@ -133,7 +135,16 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var signingIn by remember { mutableStateOf(false) }
     var pick by remember { mutableStateOf<WayPick?>(null) }
-    val moreOn = model.waySelected && !model.warpSelected && !model.foxSelected
+    var throughOpen by remember { mutableStateOf(false) }
+    // A tile's first tap puts its way in use and opens its box; later taps open and close the box.
+    fun tap(key: String, id: String?, canUse: Boolean = true) {
+        if (id != null && canUse && model.selected != id) {
+            model.pickWay(id)
+            open = key
+        } else {
+            open = if (open == key) null else key
+        }
+    }
     val tabs = buildList {
         add(TAB_ALL)
         addAll(subscriptions.filter { s -> servers.any { it.subscription == s.id } || s.id in model.updating }.map { it.id })
@@ -186,62 +197,56 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
                 }
                 return@LazyColumn
             }
-            item(key = "smart") {
-                SmartTiles(
-                    model,
-                    usable.size,
-                    open,
-                    onWarp = {
-                        // The first tap puts Free WARP in use and opens it; later taps open and close it.
-                        if (!model.warpSelected) {
-                            model.pickWay(Warp.ID)
-                            open = "warp"
-                        } else {
-                            open = if (open == "warp") null else "warp"
-                        }
-                    },
-                    onFox = {
-                        // Signed in, the first tap puts Firefox VPN in use too; before that it only opens.
-                        if (!model.foxSelected && model.foxAccounts?.any { it.ready } == true) {
-                            model.selectFox()
-                            open = "fox"
-                        } else {
-                            open = if (open == "fox") null else "fox"
-                        }
-                    },
-                ) { pick(it) }
-            }
-            if (model.warpAvailable) {
-                item(key = "warp") {
-                    AnimatedVisibility(open == "warp", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { WarpLocations(model) }
-                }
-            }
-            if (model.foxAvailable) {
-                item(key = "fox") {
-                    AnimatedVisibility(open == "fox", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { FoxBox(model) { signingIn = true } }
-                }
-            }
-            if (Ways.FREE.any { it in model.ways }) {
-                item(key = "ways-tile") {
-                    Row(Modifier.padding(vertical = 4.dp)) {
-                        SmartTile(moreOn, { val on = Ways.kindOf(model.selected)?.takeIf { moreOn }; if (on != null) WayMark(on, 24.dp) else Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, if (moreOn) wayTitle(model) else stringResource(R.string.ways_more), if (moreOn) wayLine(model) else stringResource(R.string.ways_more_line), { open = if (open == "ways") null else "ways" }, open == "ways", Modifier.fillMaxWidth())
+            // The free ways, each a tile like Free WARP's, in a part that folds away for people who only use their own configs.
+            val freeKinds = Ways.FREE.filter { it in model.ways }
+            if (model.warpAvailable || model.foxAvailable || freeKinds.isNotEmpty()) {
+                item(key = "ways-head") {
+                    WaysHeader(model) {
+                        val fold = !model.waysFolded
+                        model.foldWays(fold)
+                        if (fold) open = null
                     }
                 }
-                item(key = "ways") {
-                    AnimatedVisibility(open == "ways", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { WaysBox(model) { pick = it } }
-                }
-                item(key = "test-tile") {
-                    Row(Modifier.padding(top = 4.dp, bottom = 8.dp)) {
-                        SmartTile(false, { Icon(Icons.Gauge, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.test_title), testLine(model), { open = if (open == "test") null else "test" }, open == "test", Modifier.fillMaxWidth())
+                if (!model.waysFolded) {
+                    item(key = "ways-grid") {
+                        FreeGrid(model, freeKinds, open) { key ->
+                            when (key) {
+                                "warp" -> tap(key, Warp.ID)
+                                // Signed in, the first tap puts Firefox VPN in use too; before that it only opens.
+                                "fox" -> tap(key, Fox.ID, model.foxAccounts?.any { it.ready } == true)
+                                "auto" -> tap(key, Ways.AUTO_FREE)
+                                "chain" -> tap(key, Ways.CHAIN)
+                                "test" -> tap(key, null)
+                                else -> WayKind.of(key)?.let { tap(key, Ways.idOf(it), usable(model, it)) }
+                            }
+                        }
                     }
-                }
-                item(key = "test") {
-                    AnimatedVisibility(open == "test", enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { TestBox(model, onPicked) }
+                    item(key = "way-box") {
+                        val shown = open
+                        AnimatedVisibility(shown != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                            when (shown) {
+                                "warp" -> if (model.warpAvailable) WarpLocations(model)
+                                "fox" -> if (model.foxAvailable) FoxBox(model) { signingIn = true }
+                                "auto" -> AutoFreeBox(model)
+                                "chain" -> ChainDetails(model) { pick = it }
+                                "test" -> TestBox(model, onPicked)
+                                else -> WayKind.of(shown)?.let { kind -> WayDetails(model, kind) { pick = it } }
+                            }
+                        }
+                    }
                 }
             }
             if (servers.isEmpty() && subscriptions.isEmpty()) {
                 item(key = "empty") { EmptyServers(model, onAdd, onPublic) }
                 return@LazyColumn
+            }
+            item(key = "configs-top") {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (usable.size > 1) {
+                        SmartTile(model.autoSelected, { Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand) }, stringResource(R.string.auto_name), stringResource(R.string.auto_tile, usable.size), { pick(AUTO) }, false, Modifier.fillMaxWidth())
+                    }
+                    ThroughRow(model) { throughOpen = true }
+                }
             }
             stickyHeader(key = "tabs") {
                 Row(Modifier.fillMaxWidth().background(Bridge.background).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -295,6 +300,11 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     }
 
     WaySheet(model, pick) { pick = it }
+    if (throughOpen) {
+        ModalBottomSheet(onDismissRequest = { throughOpen = false }, containerColor = Bridge.popover) {
+            ThroughSheet(model) { throughOpen = false }
+        }
+    }
     qr?.let { server -> QrDialog(server.link, server.name) { qr = null } }
     if (signingIn) {
         // Opened all the way, so the buttons show above the keyboard at once.
@@ -326,32 +336,119 @@ private fun fastestFirst(servers: List<Server>): List<Server> = servers.sortedBy
     }
 }
 
+/** "Free ways", and a key that folds them away or shows them again. */
+@Composable
+private fun WaysHeader(model: AppModel, onClick: () -> Unit) {
+    val folded = model.waysFolded
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(ItemShape).clickable(onClick = onClick).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.free_ways), style = MaterialTheme.typography.labelLarge, color = Bridge.mutedForeground)
+        val inUse = when {
+            !folded || !model.waySelected -> ""
+            model.warpSelected -> stringResource(R.string.warp_name)
+            model.foxSelected -> stringResource(R.string.fox_name)
+            else -> wayTitle(model)
+        }
+        Text(if (inUse.isEmpty()) "" else "  ·  $inUse", style = MaterialTheme.typography.labelLarge, color = Bridge.brand, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(stringResource(if (folded) R.string.ways_show else R.string.ways_hide), style = MaterialTheme.typography.labelMedium, color = Bridge.brand)
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.ChevronDown, null, Modifier.size(16.dp).rotate(if (folded) 0f else 180f), tint = Bridge.brand)
+    }
+}
+
 /**
- * Free WARP and Firefox VPN side by side, each opening its box below; Auto under them. With only
- * one of the two, Auto sits beside it. No arrow: "Firefox VPN" has to fit a 320dp phone.
+ * The free ways as tiles, two to a row: Free WARP, Firefox VPN, Auto (Bridge picks), each network, the
+ * advanced connection and the full test. Each opens its box under the tiles.
  */
 @Composable
-private fun SmartTiles(model: AppModel, usable: Int, open: String?, onWarp: () -> Unit, onFox: () -> Unit, onPick: (String) -> Unit) {
-    val auto = usable > 1
+private fun FreeGrid(model: AppModel, kinds: List<WayKind>, open: String?, onTap: (String) -> Unit) {
     val tiles = buildList<@Composable (Modifier) -> Unit> {
         if (model.warpAvailable) add { m ->
             val on = model.warpSelected
-            SmartTile(on, { WarpMark(warpShownCode(model), if (on) TileOn.compositeOver(Bridge.card) else Bridge.card) }, stringResource(R.string.warp_name), warpLocationName(model.warpLocation), onWarp, open == "warp", m)
+            SmartTile(on, { WarpMark(warpShownCode(model), if (on) TileOn.compositeOver(Bridge.card) else Bridge.card) }, stringResource(R.string.warp_name), warpLocationName(model.warpLocation), { onTap("warp") }, open == "warp", m)
         }
         if (model.foxAvailable) add { m ->
-            SmartTile(model.foxSelected, { FoxMark() }, stringResource(R.string.fox_name), foxLine(model), onFox, open == "fox", m)
+            SmartTile(model.foxSelected, { FoxMark() }, stringResource(R.string.fox_name), foxLine(model), { onTap("fox") }, open == "fox", m)
+        }
+        if (kinds.isNotEmpty()) add { m ->
+            SmartTile(model.selected == Ways.AUTO_FREE, { Icon(Icons.Sparkles, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.auto_free_name), autoFreeLine(model), { onTap("auto") }, open == "auto", m)
+        }
+        for (kind in kinds) add { m ->
+            SmartTile(model.selected == Ways.idOf(kind), { WayMark(kind, 24.dp) }, kind.label, wayTileLine(model, kind), { onTap(kind.id) }, open == kind.id, m)
+        }
+        if (kinds.isNotEmpty()) {
+            add { m ->
+                SmartTile(model.selected == Ways.CHAIN, { Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.chain_title), chainName(model.chain), { onTap("chain") }, open == "chain", m)
+            }
+            add { m ->
+                SmartTile(false, { Icon(Icons.Gauge, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.test_title), testLine(model), { onTap("test") }, open == "test", m)
+            }
         }
     }
-    val autoTile: (@Composable (Modifier) -> Unit)? = if (!auto) null else { m ->
-        SmartTile(model.autoSelected, { Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand) }, stringResource(R.string.auto_name), stringResource(R.string.auto_tile, usable), { onPick(AUTO) }, false, m)
-    }
-    if (tiles.isEmpty() && autoTile == null) return
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tiles.forEach { it(Modifier.weight(1f)) }
-            if (tiles.size < 2) autoTile?.invoke(Modifier.weight(1f))
+        for (row in tiles.chunked(2)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { it(Modifier.weight(1f)) }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
         }
-        if (tiles.size == 2) autoTile?.invoke(Modifier.fillMaxWidth())
+    }
+}
+
+/** The free ways the user's own configs can go through: none, Auto, or one of them that is ready. */
+private fun throughChoices(model: AppModel): List<String?> = buildList {
+    add(null)
+    add(Ways.AUTO_FREE)
+    if (model.warpAvailable) add(Warp.ID)
+    if (model.foxAvailable && model.foxAccounts?.any { it.ready } == true) add(Fox.ID)
+    for (kind in Ways.FREE) if (kind in model.ways && usable(model, kind)) add(Ways.idOf(kind))
+}
+
+@Composable
+private fun throughMark(id: String?) {
+    val kind = id?.let { Ways.kindOf(it) }
+    when {
+        id == null -> DirectionalIcon(Icons.ArrowRight, null, Modifier.size(18.dp))
+        kind != null -> WayMark(kind, 20.dp)
+        else -> Icon(Icons.Sparkles, null, Modifier.size(18.dp), tint = Bridge.brand)
+    }
+}
+
+@Composable
+private fun throughName(id: String?): String = when {
+    id == null -> stringResource(R.string.through_none)
+    id == Ways.AUTO_FREE -> stringResource(R.string.auto_free_name)
+    else -> Ways.kindOf(id)?.label.orEmpty()
+}
+
+/** What the user's own configs go through: straight, or inside one of the free ways (the config's server then sees that way's address). */
+@Composable
+private fun ThroughRow(model: AppModel, onClick: () -> Unit) {
+    ChoiceRow(stringResource(R.string.through_label), { throughMark(model.through) }, throughName(model.through), onClick)
+}
+
+@Composable
+private fun ThroughSheet(model: AppModel, onDone: () -> Unit) {
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        Text(stringResource(R.string.through_title), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 4.dp))
+        Text(stringResource(R.string.through_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+        for (id in throughChoices(model)) {
+            val on = model.through == id
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(ItemShape).background(if (on) TileOn else Color.Transparent).clickable {
+                    model.changeThrough(id)
+                    onDone()
+                }.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { throughMark(id) }
+                Spacer(Modifier.width(12.dp))
+                Text(throughName(id), style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground, modifier = Modifier.weight(1f))
+                if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = Bridge.brand)
+            }
+        }
     }
 }
 

@@ -394,7 +394,7 @@ fun ConnectionPath(model: AppModel, onPick: (WayPick) -> Unit) {
         }
         hops.forEachIndexed { i, hop ->
             PathLine(starting, model.running, Modifier.weight(1f))
-            val pick = if (!model.pro) null else if (kind == null) WayPick.Part(i) else if (relayed && i == 0) WayPick.RelayFor(kind) else null
+            val pick = if (!model.pro || model.selected == Ways.AUTO_FREE) null else if (kind == null) WayPick.Part(i) else if (relayed && i == 0) WayPick.RelayFor(kind) else null
             Node((if (pick != null) Modifier.clickable { onPick(pick) } else Modifier).semantics { contentDescription = hop.kind.label }, pickable = pick != null) { WayMark(hop.kind, 20.dp) }
         }
         PathLine(starting, model.running, Modifier.weight(1f))

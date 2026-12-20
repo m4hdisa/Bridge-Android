@@ -99,10 +99,11 @@ private fun moreOf(kind: WayKind) = when (kind) {
 
 /** What the tile and the dashboard say about the free way in use: where it leaves from, or the two tunnels. */
 @Composable
-fun wayTitle(model: AppModel): String = Ways.kindOf(model.selected)?.label ?: stringResource(R.string.chain_title)
+fun wayTitle(model: AppModel): String = Ways.kindOf(model.selected)?.label ?: stringResource(if (model.selected == Ways.AUTO_FREE) R.string.auto_free_name else R.string.chain_title)
 
 @Composable
 fun wayLine(model: AppModel): String {
+    if (model.selected == Ways.AUTO_FREE) return autoFreeLine(model)
     val kind = Ways.kindOf(model.selected) ?: return chainName(model.chain)
     return placeOption(model, kind, model.placeOf(kind)).title
 }
@@ -110,34 +111,54 @@ fun wayLine(model: AppModel): String {
 /** "WARP › Opera": outer first, as the traffic meets them; kept left to right in Persian too. */
 fun chainName(hops: List<Hop>) = "⁦${hops.joinToString(" › ") { it.kind.label }}⁩"
 
-/** The free networks, one row each, and the advanced connection. The first tap uses a row and opens it; later taps open and close it. */
+/** Free, automatic: the way it went through while connected, otherwise what it does. */
 @Composable
-internal fun WaysBox(model: AppModel, onPick: (WayPick) -> Unit) {
-    var open by remember { mutableStateOf(model.selected.takeIf { Ways.kindOf(it) in Ways.FREE || it == Ways.CHAIN }) }
-    fun tap(id: String) {
-        if (model.selected != id) {
-            model.pickWay(id)
-            open = id
-        } else {
-            open = if (open == id) null else id
+fun autoFreeLine(model: AppModel): String =
+    model.chosenHops.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.auto_now, chainName(it)) } ?: stringResource(R.string.auto_free_line)
+
+/** What a free way's tile says under its name: where it leaves from, or what it still needs. */
+@Composable
+internal fun wayTileLine(model: AppModel, kind: WayKind): String = when {
+    failedInTest(model, kind) -> stringResource(R.string.way_failed_test)
+    kind == WayKind.Proton && model.protonUser == null -> stringResource(R.string.proton_needs_account)
+    else -> placeOption(model, kind, model.placeOf(kind)).title
+}
+
+/** One free network's box under the tiles: its account, location and relay, and what it is. */
+@Composable
+internal fun WayDetails(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
+    OpenBox {
+        Column(Modifier.fillMaxWidth().padding(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(lineOf(kind)), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 4.dp))
+            if (kind == WayKind.Proton) ProtonAccount(model)
+            if (kind != WayKind.Proton || model.protonUser != null) ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
+            // Lantern and Proton VPN only use the phone's own line, so there is no relay to choose.
+            if (kind !in Ways.ALONE) RelayRow(model, kind, onPick)
+            val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate || kind == WayKind.Proton) "" else " " + stringResource(R.string.way_no_udp)
+            Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            if (kind == WayKind.Tor) TorBridges(model)
         }
     }
+}
+
+/** Free, automatic: what it tries, in what order. */
+@Composable
+internal fun AutoFreeBox(model: AppModel) {
     OpenBox {
-        for (kind in Ways.FREE.filter { it in model.ways }) {
-            val id = Ways.idOf(kind)
-            val failed = failedInTest(model, kind)
-            WayRow(model.selected == id, { WayMark(kind, 24.dp) }, kind.label, stringResource(if (failed) R.string.way_failed_test else lineOf(kind)), failed, open == id, { tap(id) }) {
-                if (kind == WayKind.Proton) ProtonAccount(model)
-                if (kind != WayKind.Proton || model.protonUser != null) ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
-                // Lantern and Proton VPN only use the phone's own line, so there is no relay to choose.
-                if (kind !in Ways.ALONE) RelayRow(model, kind, onPick)
-                val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate || kind == WayKind.Proton) "" else " " + stringResource(R.string.way_no_udp)
-                Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-                if (kind == WayKind.Tor) TorBridges(model)
+        Column(Modifier.fillMaxWidth().padding(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(R.string.auto_free_more), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (kind in Ways.autoOrder(null).filter { it in model.ways || it == WayKind.Warp }) WayMark(kind, 20.dp)
             }
         }
-        HorizontalDivider(color = Bridge.border)
-        WayRow(model.selected == Ways.CHAIN, { Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.chain_title), stringResource(R.string.chain_line), false, open == Ways.CHAIN, { tap(Ways.CHAIN) }) {
+    }
+}
+
+/** The advanced connection's box: its two tunnels, and pairs that tend to work. */
+@Composable
+internal fun ChainDetails(model: AppModel, onPick: (WayPick) -> Unit) {
+    OpenBox {
+        Column(Modifier.fillMaxWidth().padding(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.chain_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
             model.chain.forEachIndexed { i, hop ->
                 ChoiceRow(stringResource(if (i == 0) R.string.way_relay else R.string.chain_tunnel), { WayMark(hop.kind, 20.dp) }, hop.kind.label) { onPick(WayPick.Part(i)) }
@@ -193,23 +214,6 @@ private fun RelayRow(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) 
         },
         server?.name ?: chosen?.label ?: stringResource(if (relay.none) R.string.way_relay_none else R.string.way_relay_auto),
     ) { onPick(WayPick.RelayFor(kind)) }
-}
-
-@Composable
-private fun WayRow(on: Boolean, mark: @Composable () -> Unit, title: String, line: String, warn: Boolean, open: Boolean, onClick: () -> Unit, more: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(ItemShape).background(if (on) TileOn else Color.Transparent)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { mark() }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground, maxLines = 1)
-                Text(line, style = MaterialTheme.typography.bodySmall, color = if (warn) Bridge.warning else Bridge.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.width(6.dp))
-            if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = Bridge.brand) else Icon(Icons.ChevronDown, null, Modifier.size(16.dp), tint = Bridge.mutedForeground)
-        }
-        if (open) Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = more)
-    }
 }
 
 /** Signing in to Proton VPN with the user's own account; the password goes to Proton's sign-in once and isn't kept. */

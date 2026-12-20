@@ -26,6 +26,8 @@ data class BoxInput(
     val directIps: List<String> = emptyList(),
     /** The local SOCKS port of the free way in use (see Tunnels), when one is chosen instead of a server. */
     val wayPort: Int? = null,
+    /** The local SOCKS port of the free way the user's own configs go through (see Store.through), when there is one. */
+    val throughPort: Int? = null,
     /** Ports for Free WARP to move to when its tunnel goes silent; nothing listens there until then (see WarpRunner.move). */
     val warpSpares: List<Int> = emptyList(),
     /** The way carries TCP only: browsers are told not to try QUIC (HTTP/3), so they needn't wait for it to fail. */
@@ -79,6 +81,9 @@ object BoxConfig {
     /** Where Iran's DNS points blocked sites. */
     const val IRAN_FAKE_RANGE = "10.10.34.0/24"
 
+    /** The free way the user's own configs go through. */
+    const val THROUGH_TAG = "through"
+
     fun build(input: BoxInput): BuiltConfig {
         val tags = LinkedHashMap<String, String>()
         val outbounds = JSONArray()
@@ -89,7 +94,8 @@ object BoxConfig {
                     input.xrayAuth?.let { o.put("username", it.user).put("password", it.secret) }
                 }
             } else {
-                JSONObject(parsed.outbound.toString())
+                // Through a free way: the config connects inside it.
+                JSONObject(parsed.outbound.toString()).also { o -> if (input.throughPort != null) o.put("detour", THROUGH_TAG) }
             }
             val tag = "s$i"
             tags[id] = tag
@@ -98,6 +104,7 @@ object BoxConfig {
         // The free ways are never in Auto: one is only in the config when it was chosen.
         val autoCandidates = tags.values.toList()
         fun local(tag: String, port: Int) = outbounds.put(JSONObject().put("type", "socks").put("tag", tag).put("server", "127.0.0.1").put("server_port", port).put("version", "5"))
+        input.throughPort?.let { local(THROUGH_TAG, it) }
         input.wayPort?.let { port ->
             val tag = tagOf(input.selected)
             tags[input.selected] = tag
