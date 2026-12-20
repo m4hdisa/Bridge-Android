@@ -298,10 +298,16 @@ object Xray {
             )
             rules.put(JSONObject().put("inboundTag", JSONArray().put("in-$i")).put("outboundTag", "out-$i"))
             val o = JSONObject(e.outbound.toString())
-            // Through a free way (Store.through): the server is reached inside its local SOCKS port.
-            val via = through?.let { JSONObject().put("tag", "through") }
+            // Through a free way (Store.through): the server is reached inside its local SOCKS port. sockopt.dialerProxy
+            // keeps the config's own TLS/REALITY and transport, which proxySettings would drop.
+            fun via(out: JSONObject) {
+                if (through == null) return
+                val stream = out.optJSONObject("streamSettings") ?: JSONObject().also { out.put("streamSettings", it) }
+                val sockopt = stream.optJSONObject("sockopt") ?: JSONObject().also { stream.put("sockopt", it) }
+                sockopt.put("dialerProxy", "through")
+            }
             if (e.relayPort == null) {
-                via?.let { o.put("proxySettings", it) }
+                via(o)
                 outbounds.put(o.put("tag", "out-$i"))
                 return@forEachIndexed
             }
@@ -317,7 +323,7 @@ object Xray {
                     .put("protocol", "dokodemo-door")
                     .put("settings", JSONObject().put("address", host).put("port", port).put("network", "tcp,udp")),
             )
-            outbounds.put(JSONObject().put("tag", "relay-out-$i").put("protocol", "freedom").also { r -> via?.let { r.put("proxySettings", it) } })
+            outbounds.put(JSONObject().put("tag", "relay-out-$i").put("protocol", "freedom").also { via(it) })
             rules.put(JSONObject().put("inboundTag", JSONArray().put("relay-in-$i")).put("outboundTag", "relay-out-$i"))
         }
         through?.let { p -> outbounds.put(JSONObject().put("tag", "through").put("protocol", "socks").put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().put("address", "127.0.0.1").put("port", p))))) }
