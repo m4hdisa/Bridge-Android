@@ -23,11 +23,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -257,37 +260,43 @@ private fun ProtonAccount(model: AppModel) {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel: () -> Unit) {
+    // The whole screen, as Proton's own app shows it: the check page sizes itself to the window.
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth().padding(12.dp).clip(CardShape).background(Bridge.card).padding(8.dp)) {
+        Column(Modifier.fillMaxSize().background(Bridge.card).systemBarsPadding().imePadding().padding(8.dp)) {
             Text(stringResource(R.string.proton_check), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(6.dp))
             AndroidView(
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
                         val main = android.os.Handler(android.os.Looper.getMainLooper())
+                        // Proton's check page sends its answer to AndroidInterface.dispatch when the app has one,
+                        // as Proton's own Android apps do (protoncore_android, HV3DialogFragment).
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
-                                fun got(text: String) {
+                                fun dispatch(text: String) {
                                     val o = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
-                                    if (o.optString("type") != "HUMAN_VERIFICATION_SUCCESS") return
-                                    val p = o.optJSONObject("payload") ?: return
-                                    val token = p.optString("token")
-                                    if (token.isNotEmpty()) main.post { onDone(token, p.optString("type").ifEmpty { "captcha" }) }
+                                    when (o.optString("type")) {
+                                        "CLOSE" -> main.post { onCancel() }
+                                        "HUMAN_VERIFICATION_SUCCESS" -> {
+                                            val p = o.optJSONObject("payload") ?: return
+                                            val token = p.optString("token")
+                                            if (token.isNotEmpty()) main.post { onDone(token, p.optString("type").ifEmpty { "captcha" }) }
+                                        }
+                                    }
                                 }
                             },
-                            "BridgeCheck",
+                            "AndroidInterface",
                         )
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView, url: String?) {
-                                view.evaluateJavascript("window.addEventListener('message',function(e){try{BridgeCheck.got(typeof e.data==='string'?e.data:JSON.stringify(e.data))}catch(x){}});", null)
-                            }
-                        }
-                        loadUrl(url)
+                        webViewClient = WebViewClient()
+                        // embed: the page made for an app's window; theme 1 is dark, like Bridge.
+                        loadUrl(url + (if ('?' in url) "&" else "?") + "embed=true&theme=1&vpn=true")
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(520.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f),
             )
             OutlineButton(stringResource(R.string.cancel), onCancel, Modifier.fillMaxWidth())
         }

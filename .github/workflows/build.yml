@@ -294,7 +294,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: emulator-logs
-          retention-days: 3
           path: |
             server.log
             server.out
@@ -302,7 +301,7 @@ jobs:
             xray-server.out
             instrument.txt
             logcat.txt
-          retention-days: 7
+          retention-days: 3
       - name: Keep the screenshots of every page
         if: always()
         uses: actions/upload-artifact@v4
