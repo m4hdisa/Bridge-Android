@@ -196,6 +196,7 @@ jobs:
           name: Bridge-android-release-unsigned
           path: app/build/outputs/apk/release/*.apk
           compression-level: 0
+          retention-days: 3
       - name: Upload the test APKs
         uses: actions/upload-artifact@v4
         with:
@@ -204,7 +205,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/androidTest/debug/*.apk
           compression-level: 0
-          retention-days: 7
+          retention-days: 1
       - name: Show the test report if something failed
         if: failure()
         run: find app/build/test-results -name '*.xml' -exec grep -l '<failure' {} + | xargs -r cat
@@ -293,6 +294,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: emulator-logs
+          retention-days: 3
           path: |
             server.log
             server.out
