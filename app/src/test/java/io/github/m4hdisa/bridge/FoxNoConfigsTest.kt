@@ -55,7 +55,7 @@ class FoxNoConfigsTest {
             scenario.onActivity {
                 model = App.model(it)
                 model.closeUpdateSheet()
-                it.show(Screen.Servers)
+                it.show(Screen.Free)
                 model.pretendFox(
                     listOf(Fox.Account("1", "a@example.com", "ready", true, false, 50_000_000_000, 1_000_000_000, null)),
                     listOf(Fox.Location("DE", "DE", "Frankfurt", 96), Fox.Location("NL", "NL", "Amsterdam", 118)),
