@@ -135,7 +135,7 @@ object Ways {
      * VPN, which spends the user's monthly data, nor VPN Gate, whose servers belong to volunteers
      * who may log who connects: those only when chosen.
      */
-    private val RELAYS = listOf(null, WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.Tor)
+    private val RELAYS = listOf(null, WayKind.Warp, WayKind.Opera, WayKind.VeePN, WayKind.Tor)
 
     /** What went before: `kind` null is the phone's own line. */
     data class Past(val kind: WayKind?)
