@@ -224,3 +224,5 @@ Also used:
 ## License
 
 Bridge is licensed under the [GNU General Public License v3.0 or later](LICENSE).
+
+It comes with [added terms](ADDITIONAL-TERMS.md), as section 7 of the GPL allows: every copy or changed version must keep the credit "Based on Bridge by m4hdisa: https://github.com/m4hdisa/Bridge-Android" in its README, its download page and the app's About screen, may not be presented as someone else's own work, and must have its own name and icon. Please copy Bridge by forking it on GitHub.
