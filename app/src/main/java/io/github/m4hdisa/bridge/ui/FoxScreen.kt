@@ -38,7 +38,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +71,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.drawBehind
 import io.github.m4hdisa.bridge.AppModel
 import io.github.m4hdisa.bridge.Fox
+import io.github.m4hdisa.bridge.FoxException
+import io.github.m4hdisa.bridge.FoxStatusException
 import io.github.m4hdisa.bridge.Pings
 import io.github.m4hdisa.bridge.R
 import kotlinx.coroutines.Dispatchers
@@ -327,11 +334,12 @@ private val QUESTIONS = mapOf(
  * CAPTCHA has to be answered within about a minute of reaching it.
  */
 @Composable
-fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
+fun FoxSignInSheet(model: AppModel, onBusy: (Boolean) -> Unit = {}, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var email by remember { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf("") }
     var flow by remember { mutableStateOf<Fox.SignIn?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -345,6 +353,8 @@ fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
     fun advance(f: Fox.SignIn) {
         when {
             f.step == "done" -> {
+                // Finished: nothing is left to cancel when the sheet goes.
+                flow = null
                 model.loadFox()
                 // Signed in: Firefox VPN is what the user came for.
                 model.selectFox()
@@ -367,20 +377,53 @@ fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
     }
 
     fun failed(e: Throwable) {
-        error = e.message ?: e.toString()
+        // In the user's words where Bridge has them: its own problems, then "couldn't reach Mozilla"
+        // for a network error. The core's own answers (FoxStatusException) keep their text.
+        error = (e as? FoxException)?.let { context.getString(it.res) }
+            ?: (if (e is java.io.IOException && e !is FoxStatusException) context.getString(R.string.fox_err_network) else null)
+            ?: e.message ?: e.toString()
     }
+
+    /** The core no longer knows this sign-in (it restarted, or the sign-in ended): start again. */
+    fun lost(e: Throwable) = (e as? FoxStatusException)?.code == 404 || Regex("not found|unknown sign", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())
 
     suspend fun <T> io(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
 
     LaunchedEffect(flow?.id) {
         val c = core
+        var misses = 0
         while (true) {
             val f = flow ?: break
             if (f.finished) break
-            delay(Fox.SIGN_IN_POLL_MS)
+            // Errors in a row wait longer each time (up to 10 s), instead of asking every 0.7 s forever.
+            delay(if (misses == 0) Fox.SIGN_IN_POLL_MS else minOf(Fox.SIGN_IN_POLL_MS shl misses.coerceAtMost(4), 10_000L))
             val id = flow?.id ?: break
             if (id != f.id) break
-            io { c.signInStep(id) }.onSuccess(::advance).onFailure(::failed)
+            io { c.signInStep(id) }.onSuccess {
+                misses = 0
+                advance(it)
+            }.onFailure { e ->
+                if (lost(e)) {
+                    flow = null
+                    notice = null
+                    error = context.getString(R.string.fox_answer_stopped)
+                } else {
+                    misses++
+                    failed(e)
+                }
+            }
+        }
+    }
+
+    // Tell the sheet whether a sign-in is going, so a swipe can't hide it by mistake.
+    val inProgress = busy || flow?.finished == false
+    LaunchedEffect(inProgress) { onBusy(inProgress) }
+
+    // However the sheet goes away (Cancel, back, a swipe), a sign-in still going is cancelled in the core.
+    DisposableEffect(Unit) {
+        onDispose {
+            val f = flow
+            if (f != null && !f.finished) Thread { core.signInCancel(f.id) }.apply { isDaemon = true }.start()
         }
     }
 
@@ -422,11 +465,8 @@ fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
         }
     }
 
-    fun close() {
-        val f = flow
-        if (f != null && !f.finished) scope.launch { io { core.signInCancel(f.id) } }
-        onClose()
-    }
+    // The sign-in itself is cancelled when the sheet leaves (DisposableEffect above).
+    fun close() = onClose()
 
     val current = flow
     val question = current?.step?.let { QUESTIONS[it] }
@@ -449,8 +489,11 @@ fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
             )
             OutlinedTextField(
                 password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.fox_password)) }, singleLine = true, textStyle = ltr,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton({ showPassword = !showPassword }) { Text(stringResource(if (showPassword) R.string.password_hide else R.string.password_show), color = Bridge.brand) }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (!busy && email.contains('@') && password.isNotEmpty()) start() }), colors = fieldColors,
             )
         }
@@ -486,7 +529,12 @@ fun FoxSignInSheet(model: AppModel, onClose: () -> Unit) {
                 answer, { answer = it }, Modifier.fillMaxWidth(), singleLine = true,
                 // Large, centered and evenly spaced, so each character of the answer is clear.
                 textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = GeistMono, letterSpacing = 4.sp, textAlign = TextAlign.Center, textDirection = TextDirection.Ltr),
-                keyboardOptions = KeyboardOptions(keyboardType = if (current.step == "need_captcha") KeyboardType.Ascii else KeyboardType.Number, imeAction = ImeAction.Done),
+                // CAPTCHA and unblock codes are letters and digits; the others are numbers.
+                keyboardOptions = when (current.step) {
+                    "need_captcha" -> KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done)
+                    "need_unblock_code" -> KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done)
+                    else -> KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done)
+                },
                 keyboardActions = KeyboardActions(onDone = { if (!busy && answer.isNotBlank()) reply() }), colors = fieldColors,
             )
         }

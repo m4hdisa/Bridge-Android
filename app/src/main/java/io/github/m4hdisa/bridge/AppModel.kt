@@ -1062,19 +1062,28 @@ class AppModel(context: Context) {
     private var protonLogin: Proton.Login? = null
 
     fun protonSignIn(user: String, password: String) {
-        if (user.isBlank() || password.isEmpty() || protonStep == Proton.Step.Working || protonStep == Proton.Step.Routing) return
-        protonLogin?.cancel()
+        // One sign-in at a time: a second tap mustn't start another next to the one still going.
+        val now = protonStep
+        if (user.isBlank() || password.isEmpty() || protonLogin != null || (now != Proton.Step.Idle && now !is Proton.Step.Failed)) return
         protonStep = Proton.Step.Working
-        protonLogin = runCatching {
+        var login: Proton.Login? = null
+        login = runCatching {
             Proton.Login(app, user, password) { step, who ->
                 ui {
+                    // A sign-in that was cancelled (or replaced) says nothing more.
+                    if (protonLogin !== login && login != null) return@ui
                     protonStep = step
+                    if (step is Proton.Step.Failed) protonLogin = null
                     if (who != null) {
                         protonUser = who
                         protonLogin = null
+                        // The countries came with the sign-in (Proton.Login keeps them), so no second way is opened for them.
                         offered = offered - WayKind.Proton
                         findPlaces(WayKind.Proton)
-                        wayChanged(WayKind.Proton)
+                        android.widget.Toast.makeText(app, app.getString(R.string.proton_signed_in_toast), android.widget.Toast.LENGTH_SHORT).show()
+                        // Signed in: Proton VPN is what the user came for, as with Firefox VPN.
+                        val id = Ways.idOf(WayKind.Proton)
+                        if (selected == id) wayChanged(WayKind.Proton) else pickWay(id)
                     }
                 }
             }
@@ -1082,6 +1091,7 @@ class AppModel(context: Context) {
             protonStep = Proton.Step.Failed(it.message ?: "Proton VPN isn't in this build")
             null
         }
+        protonLogin = login
     }
 
     fun protonCode(code: String) {
@@ -1102,9 +1112,10 @@ class AppModel(context: Context) {
 
     fun protonSignOut() {
         protonCancel()
+        // Signed out on this phone at once (only files move); telling Proton runs in the background.
+        Proton.signOut(app)
         protonUser = null
         offered = offered - WayKind.Proton
-        work.execute { Proton.signOut(app) }
         if (selected == Ways.idOf(WayKind.Proton) && status != VpnState.Status.Stopped) stop()
     }
 

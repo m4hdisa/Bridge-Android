@@ -18,7 +18,7 @@ android {
         // libbox.aar is built for Android 7 and up.
         minSdk = 24
         targetSdk = 36
-        versionCode = 28
+        versionCode = 29
         versionName = "0.6.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -112,6 +112,8 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // Proton's check page has to load through the same way in as its sign-in (WebView proxy override).
+    implementation("androidx.webkit:webkit:1.12.1")
     // QR codes: ZXing (Apache-2.0) draws them, and its Android screen reads them with the camera.
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }

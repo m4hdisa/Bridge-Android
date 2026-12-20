@@ -18,6 +18,9 @@ import kotlin.math.ceil
 /** A Firefox VPN problem in the user's words: a string resource, and the details for the log. */
 class FoxException(val res: Int, message: String) : IOException(message)
 
+/** The core answered, but with an HTTP error (`code`): not a network problem. 404 means it doesn't know the sign-in asked about. */
+class FoxStatusException(val code: Int, message: String) : IOException(message)
+
 /**
  * Firefox VPN: Mozilla's free proxies (the VPN built into Firefox), reached through Arman VPN's
  * core (github.com/armanlife/arman-vpn-client, GPL-3.0), the way Bridge for Windows does. Bridge
@@ -227,7 +230,7 @@ class FoxCore private constructor(context: Context) {
             val text = (if (code >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
             if (code >= 400) {
                 val error = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
-                throw IOException(error.ifEmpty { "Firefox VPN core: $code" })
+                throw FoxStatusException(code, error.ifEmpty { "Firefox VPN core: $code" })
             }
             return text
         } finally {
@@ -272,7 +275,11 @@ class FoxCore private constructor(context: Context) {
         return locations()
     }
 
-    fun signIn(email: String, password: String): Fox.SignIn = Fox.signIn(json(api("POST", "/api/signin", JSONObject().put("email", email).put("password", password))))
+    fun signIn(email: String, password: String): Fox.SignIn {
+        // A chain that ended may have left the core dialing through a local port that is gone now.
+        runCatching { setThrough(null) }
+        return Fox.signIn(json(api("POST", "/api/signin", JSONObject().put("email", email).put("password", password))))
+    }
 
     fun signInStep(id: String): Fox.SignIn = Fox.signIn(json(api("GET", "/api/signin/${enc(id)}")))
 
@@ -337,6 +344,8 @@ class FoxCore private constructor(context: Context) {
     fun disconnect() {
         if (token.isEmpty()) return
         runCatching { call("POST", "/api/power", JSONObject().put("on", false)) }
+        // Without the tunnel it went through, the core shouldn't keep dialing through its old port.
+        runCatching { setThrough(null) }
     }
 
     /** A real request through the core's SOCKS port: SOCKS5, then HTTP to Google's 204 check. */

@@ -307,9 +307,13 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     }
     qr?.let { server -> QrDialog(server.link, server.name) { qr = null } }
     if (signingIn) {
+        // While a sign-in is going, a swipe or a tap outside doesn't hide the sheet (only Cancel or back
+        // does); if it goes anyway, FoxSignInSheet cancels the sign-in as it leaves.
+        var foxBusy by remember { mutableStateOf(false) }
         // Opened all the way, so the buttons show above the keyboard at once.
-        ModalBottomSheet(onDismissRequest = { signingIn = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Bridge.popover) {
-            FoxSignInSheet(model) { signingIn = false }
+        val foxSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden || !foxBusy })
+        ModalBottomSheet(onDismissRequest = { signingIn = false }, sheetState = foxSheet, containerColor = Bridge.popover) {
+            FoxSignInSheet(model, onBusy = { foxBusy = it }) { signingIn = false }
         }
     }
     when (val open = sheet) {

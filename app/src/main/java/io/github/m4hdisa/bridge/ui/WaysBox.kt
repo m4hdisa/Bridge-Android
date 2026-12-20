@@ -4,11 +4,23 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.text.format.DateUtils
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.ContextCompat
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -228,46 +240,106 @@ private fun ProtonAccount(model: AppModel) {
         return
     }
     val step = model.protonStep
-    var email by remember { mutableStateOf("") }
+    // The e-mail and the code survive a turn of the screen; the password is never saved anywhere.
+    var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var code by rememberSaveable { mutableStateOf("") }
     val field = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr, color = Bridge.foreground)
-    if (step == Proton.Step.NeedCode) {
-        OutlinedTextField(code, { code = it.filter { c -> c.isDigit() }.take(8) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_code)) }, textStyle = field, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-        PrimaryButton(stringResource(R.string.proton_code_send), { model.protonCode(code) }, Modifier.fillMaxWidth(), enabled = code.length >= 6)
+    val note = MaterialTheme.typography.bodySmall
+    if (step is Proton.Step.NeedCode) {
+        if (step.again) Text(stringResource(R.string.proton_code_again), style = note, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
+        fun send() {
+            model.protonCode(code)
+            code = ""
+        }
+        // Visible and not digits only: a recovery code has letters too.
+        OutlinedTextField(
+            code, { code = it.filter { c -> !c.isWhitespace() }.take(40) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_code)) }, textStyle = field, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (code.length >= 6) send() }),
+        )
+        PrimaryButton(stringResource(R.string.proton_code_send), { send() }, Modifier.fillMaxWidth(), enabled = code.length >= 6)
+        OutlineButton(stringResource(R.string.cancel), { model.protonCancel() }, Modifier.fillMaxWidth())
         return
     }
-    if (step is Proton.Step.NeedCheck) ProtonCheck(step.url, { token, type -> model.protonChecked(token, type) }) { model.protonCancel() }
-    val working = step == Proton.Step.Working || step == Proton.Step.Routing || step is Proton.Step.NeedCheck
-    OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_email)) }, textStyle = field, singleLine = true, enabled = !working, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false))
-    OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_password)) }, textStyle = field, singleLine = true, enabled = !working, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
-    if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, step.why), style = MaterialTheme.typography.bodySmall, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
-    PrimaryButton(stringResource(if (step == Proton.Step.Routing) R.string.proton_routing else if (working) R.string.proton_signing_in else R.string.proton_sign_in), {
+    if (step is Proton.Step.NeedCheck) ProtonCheck(step.url, step.proxyPort, { token, type -> model.protonChecked(token, type) }) { model.protonCancel() }
+    val working = step is Proton.Step.Working || step is Proton.Step.Routing || step is Proton.Step.NeedCheck
+    fun signIn() {
+        if (working || email.isBlank() || password.isEmpty()) return
         model.protonSignIn(email, password)
         password = ""
-    }, Modifier.fillMaxWidth(), enabled = !working && email.isNotBlank() && password.isNotEmpty())
+    }
+    OutlinedTextField(
+        email, { email = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_email)) }, textStyle = field, singleLine = true, enabled = !working,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+    )
+    OutlinedTextField(
+        password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.proton_password)) }, textStyle = field, singleLine = true, enabled = !working,
+        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            TextButton({ showPassword = !showPassword }) { Text(stringResource(if (showPassword) R.string.password_hide else R.string.password_show), color = Bridge.brand) }
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { signIn() }),
+    )
+    if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, protonWhy(step)), style = note, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
+    if (step is Proton.Step.Routing) {
+        // Which of Bridge's ways is being tried now; opening one can take a while.
+        step.via?.let { Text(stringResource(R.string.proton_routing_via, it), style = note, modifier = Modifier.padding(horizontal = 4.dp)) }
+        Text(stringResource(R.string.proton_routing_slow), style = note, color = Bridge.mutedForeground, modifier = Modifier.padding(horizontal = 4.dp))
+    }
+    PrimaryButton(stringResource(if (step is Proton.Step.Routing) R.string.proton_routing else if (working) R.string.proton_signing_in else R.string.proton_sign_in), { signIn() }, Modifier.fillMaxWidth(), enabled = !working && email.isNotBlank() && password.isNotEmpty())
+    if (working) OutlineButton(stringResource(R.string.cancel), { model.protonCancel() }, Modifier.fillMaxWidth())
     val context = LocalContext.current
     Text(
         stringResource(R.string.proton_create),
-        style = MaterialTheme.typography.bodySmall,
+        style = note,
         color = Bridge.brand,
         modifier = Modifier.padding(horizontal = 4.dp).clickable {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://account.proton.me/signup?plan=free&product=vpn")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         },
     )
+    Text(stringResource(R.string.proton_create_note), style = note, modifier = Modifier.padding(horizontal = 4.dp))
+}
+
+/** Why signing in didn't work, in the user's language where Proton gave a known number; else Proton's own words. */
+@Composable
+private fun protonWhy(f: Proton.Step.Failed): String = when (f.code) {
+    8002 -> stringResource(R.string.proton_err_password)
+    2028 -> stringResource(R.string.proton_err_too_many)
+    12087 -> stringResource(R.string.proton_err_check)
+    5003, 5005 -> stringResource(R.string.proton_err_app)
+    Proton.UNREACHABLE -> stringResource(R.string.proton_err_unreachable)
+    Proton.TIMED_OUT -> stringResource(R.string.proton_err_timed_out)
+    else -> f.why
 }
 
 /**
  * Proton's own check that a person is signing in, on Proton's page. The page reports the result
- * with a message to its window, which Bridge listens for.
+ * with a message to its window, which Bridge listens for. The page loads through the same way in
+ * as the sign-in (`proxyPort`): Proton's site is filtered in Iran, and its token only counts from
+ * the address the sign-in comes from.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel: () -> Unit) {
+private fun ProtonCheck(url: String, proxyPort: Int?, onDone: (String, String) -> Unit, onCancel: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val proxied = proxyPort != null && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+    // The override is for every WebView in the app: it goes when the check does.
+    DisposableEffect(proxied) {
+        onDispose {
+            if (proxied) runCatching { ProxyController.getInstance().clearProxyOverride(ContextCompat.getMainExecutor(context)) {} }
+        }
+    }
     // The whole screen, as Proton's own app shows it: the check page sizes itself to the window.
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Back or a tap outside asks first, so the sign-in isn't lost by mistake.
+    Dialog(onDismissRequest = { asking = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Bridge.card).systemBarsPadding().imePadding().padding(8.dp)) {
             Text(stringResource(R.string.proton_check), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(6.dp))
+            problem?.let { Text(stringResource(R.string.proton_check_error, it), style = MaterialTheme.typography.bodySmall, color = Bridge.warning, modifier = Modifier.padding(horizontal = 6.dp)) }
             AndroidView(
                 factory = { context ->
                     WebView(context).apply {
@@ -275,6 +347,8 @@ private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel:
                         settings.domStorageEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        // The check's own parts (the captcha) come from other sites and need their cookies.
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         val main = android.os.Handler(android.os.Looper.getMainLooper())
                         // Proton's check page sends its answer to AndroidInterface.dispatch when the app has one,
                         // as Proton's own Android apps do (protoncore_android, HV3DialogFragment).
@@ -285,6 +359,11 @@ private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel:
                                     val o = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
                                     when (o.optString("type")) {
                                         "CLOSE" -> main.post { onCancel() }
+                                        "ERROR" -> {
+                                            val p = o.optJSONObject("payload")
+                                            val why = (p?.optString("message") ?: o.optString("message")).orEmpty().ifEmpty { "?" }.take(200)
+                                            main.post { problem = why }
+                                        }
                                         "HUMAN_VERIFICATION_SUCCESS" -> {
                                             val p = o.optJSONObject("payload") ?: return
                                             val token = p.optString("token")
@@ -297,12 +376,34 @@ private fun ProtonCheck(url: String, onDone: (String, String) -> Unit, onCancel:
                         )
                         webViewClient = WebViewClient()
                         // embed: the page made for an app's window; theme 1 is dark, like Bridge.
-                        loadUrl(url + (if ('?' in url) "&" else "?") + "embed=true&theme=1&vpn=true")
+                        val page = url + (if ('?' in url) "&" else "?") + "embed=true&theme=1&vpn=true"
+                        if (proxied) {
+                            // Loaded only once the override is in place, so nothing goes out straight.
+                            ProxyController.getInstance().setProxyOverride(
+                                ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:$proxyPort").build(),
+                                ContextCompat.getMainExecutor(context),
+                            ) { loadUrl(page) }
+                        } else {
+                            loadUrl(page)
+                        }
                     }
+                },
+                onRelease = { web ->
+                    web.stopLoading()
+                    web.destroy()
                 },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            OutlineButton(stringResource(R.string.cancel), onCancel, Modifier.fillMaxWidth())
+            OutlineButton(stringResource(R.string.cancel), { asking = true }, Modifier.fillMaxWidth())
+        }
+        if (asking) {
+            AlertDialog(
+                onDismissRequest = { asking = false },
+                containerColor = Bridge.popover,
+                text = { Text(stringResource(R.string.proton_stop_question), style = MaterialTheme.typography.bodyMedium) },
+                confirmButton = { TextButton({ asking = false; onCancel() }) { Text(stringResource(R.string.proton_stop), color = Bridge.warning) } },
+                dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.proton_keep_going), color = Bridge.foreground) } },
+            )
         }
     }
 }

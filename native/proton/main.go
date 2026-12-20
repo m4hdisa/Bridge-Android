@@ -55,8 +55,30 @@ var appVersion = "Other"
 
 func say(format string, a ...any) { fmt.Printf("BRIDGE-PROTON "+format+"\n", a...) }
 
+// withCodes: while signing in, an error from Proton starts with its number ("ERROR 8002 ..."), so
+// Bridge can say it in the user's language. Other commands keep the plain text they always had.
+var withCodes bool
+
+// codedError is an error worded by Bridge that still carries Proton's number.
+type codedError struct {
+	Code int
+	Text string
+}
+
+func (e *codedError) Error() string { return e.Text }
+
 func fail(err error) {
-	say("ERROR %s", strings.ReplaceAll(err.Error(), "\n", " "))
+	text := strings.ReplaceAll(err.Error(), "\n", " ")
+	if withCodes {
+		var ce *codedError
+		var ae *apiError
+		if errors.As(err, &ce) && ce.Code != 0 {
+			text = fmt.Sprintf("%d %s", ce.Code, text)
+		} else if errors.As(err, &ae) && ae.Code != 0 {
+			text = fmt.Sprintf("%d %s", ae.Code, text)
+		}
+	}
+	say("ERROR %s", text)
 	os.Exit(1)
 }
 
@@ -86,6 +108,7 @@ func main() {
 	var err error
 	switch cmd {
 	case "login":
+		withCodes = true
 		err = c.login()
 	case "places":
 		err = c.places()
@@ -239,15 +262,21 @@ func (c *client) login() error {
 	if user == "" || password == "" {
 		return errors.New("the e-mail and the password are both needed")
 	}
-	extra := map[string]string{}
-	for {
-		err := c.tryLogin(user, []byte(password), extra)
+	// Proton's check token is single-use and belongs only to the request that asked for it, so
+	// it goes back only with that request (hvFor), never with the other one.
+	hv := map[string]string{}
+	hvFor := ""
+	for tries := 0; ; tries++ {
+		path, err := c.tryLogin(user, []byte(password), hv, hvFor)
 		var e *apiError
 		if !errors.As(err, &e) || e.Code != 9001 {
 			if err != nil {
 				return err
 			}
 			break
+		}
+		if tries >= 3 {
+			return &codedError{12087, "Proton kept asking for its check"}
 		}
 		// Proton wants to see a person: Bridge shows its check, then tries once more with its answer.
 		var d struct {
@@ -264,33 +293,44 @@ func (c *client) login() error {
 		if len(answer) < 2 {
 			return errors.New("Proton's check wasn't finished")
 		}
-		extra = map[string]string{"x-pm-human-verification-token": answer[0], "x-pm-human-verification-token-type": answer[1]}
+		hv = map[string]string{"x-pm-human-verification-token": answer[0], "x-pm-human-verification-token-type": answer[1]}
+		hvFor = path
 	}
 	c.s.User = user
 	if err := c.save(); err != nil {
 		return err
 	}
+	// The countries now, through the same way in: Bridge then needn't open a second way just for them.
+	_ = c.places()
 	plan, tier := c.plan()
 	say("OK %s", jsonText(map[string]any{"user": user, "plan": plan, "tier": tier}))
 	return nil
 }
 
-func (c *client) tryLogin(user string, password []byte, extra map[string]string) error {
+// tryLogin returns, with its error, the path of the request that failed, so a check Proton asks
+// for (9001) goes back with that request only.
+func (c *client) tryLogin(user string, password []byte, hv map[string]string, hvFor string) (string, error) {
 	c.s = session{}
+	headersFor := func(path string) map[string]string {
+		if path == hvFor {
+			return hv
+		}
+		return nil
+	}
 	var info struct {
 		Version                                   int
 		Modulus, ServerEphemeral, Salt, SRPSession string
 	}
-	if err := c.call("POST", "/auth/v4/info", map[string]string{"Username": user, "Intent": "Proton"}, &info, extra); err != nil {
-		return err
+	if err := c.call("POST", "/auth/v4/info", map[string]string{"Username": user, "Intent": "Proton"}, &info, headersFor("/auth/v4/info")); err != nil {
+		return "/auth/v4/info", err
 	}
 	auth, err := srp.NewAuth(info.Version, user, password, info.Salt, info.Modulus, info.ServerEphemeral)
 	if err != nil {
-		return fmt.Errorf("Proton's sign-in data didn't check out: %w", err)
+		return "", fmt.Errorf("Proton's sign-in data didn't check out: %w", err)
 	}
 	proofs, err := auth.GenerateProofs(2048)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var out struct {
 		UID, AccessToken, RefreshToken, ServerProof string
@@ -302,27 +342,40 @@ func (c *client) tryLogin(user string, password []byte, extra map[string]string)
 		"ClientProof":     base64.StdEncoding.EncodeToString(proofs.ClientProof),
 		"SRPSession":      info.SRPSession,
 	}
-	if err := c.call("POST", "/auth/v4", in, &out, extra); err != nil {
+	if err := c.call("POST", "/auth/v4", in, &out, headersFor("/auth/v4")); err != nil {
 		var e *apiError
 		if errors.As(err, &e) && e.Code == 8002 {
-			return errors.New("the e-mail or the password is wrong")
+			return "/auth/v4", &codedError{8002, "the e-mail or the password is wrong"}
 		}
-		return err
+		return "/auth/v4", err
 	}
 	if out.ServerProof != base64.StdEncoding.EncodeToString(proofs.ExpectedServerProof) {
-		return errors.New("Proton's server didn't prove who it is; Bridge stopped signing in")
+		return "", errors.New("Proton's server didn't prove who it is; Bridge stopped signing in")
 	}
 	c.s = session{UID: out.UID, AccessToken: out.AccessToken, RefreshToken: out.RefreshToken}
 	if out.TwoFA.Enabled&1 != 0 {
+		// A mistyped code shouldn't end the whole sign-in: three tries, then it stops.
 		say("CODE")
-		code := strings.TrimSpace(readLine(stdin))
-		if err := c.call("POST", "/auth/v4/2fa", map[string]string{"TwoFactorCode": code}, nil, nil); err != nil {
-			return fmt.Errorf("the code didn't work: %w", err)
+		for try := 1; ; try++ {
+			code := strings.TrimSpace(readLine(stdin))
+			err := c.call("POST", "/auth/v4/2fa", map[string]string{"TwoFactorCode": code}, nil, nil)
+			if err == nil {
+				break
+			}
+			var e *apiError
+			if !errors.As(err, &e) || e.Code == 2028 {
+				return "/auth/v4/2fa", fmt.Errorf("the code didn't work: %w", err)
+			}
+			if try >= 3 {
+				// No number here: Proton's (often 8002) would read as a wrong password in Bridge.
+				return "/auth/v4/2fa", &codedError{0, "the code didn't work: " + err.Error()}
+			}
+			say("CODE AGAIN")
 		}
 	} else if out.TwoFA.Enabled != 0 {
-		return errors.New("this account signs in with a security key only; Bridge can use a code from an authenticator app")
+		return "", errors.New("this account signs in with a security key only; Bridge can use a code from an authenticator app")
 	}
-	return nil
+	return "", nil
 }
 
 // stdin carries the sign-in's answers: the e-mail, the password, then a code or Proton's check if asked.
