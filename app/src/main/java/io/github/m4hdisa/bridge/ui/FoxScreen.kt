@@ -111,9 +111,7 @@ internal fun FoxBox(model: AppModel, onSignIn: () -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     val accounts = model.foxAccounts
     Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
-            .clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape)
-            .padding(12.dp),
+        Modifier.boxCard(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {

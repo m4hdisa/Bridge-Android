@@ -313,11 +313,13 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
 
     /**
      * Proton VPN with the user's own account (see Proton): Proton's WireGuard servers in Bridge's own
-     * network stack, as a local SOCKS port. WireGuard is UDP, so it only goes over the phone's own line.
+     * network stack, as a local SOCKS port. WireGuard is UDP, so through another way (`o.through`) it
+     * only goes inside one that carries UDP (Ways.CARRIES_UDP, or one of the user's own servers); then
+     * WireGuard and Proton's API both go through it.
      */
     fun openProton(location: String, o: Options): Opened {
-        if (o.through != null) throw IOException("Proton VPN can only use your own internet, not another tunnel")
         if (Proton.user(context) == null) throw IOException("Sign in to Proton VPN first, on the Servers page")
+        if (o.through != null) return startProton(location, o, null, o.through)
         // With this phone's key and the saved server list, Proton's site isn't needed: WireGuard goes straight.
         if (!Proton.needsApi(context)) {
             try {
@@ -335,12 +337,13 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         }
     }
 
-    private fun startProton(location: String, o: Options, route: Opened?): Opened {
+    private fun startProton(location: String, o: Options, route: Opened?, through: Int? = null): Opened {
         val port = Programs.freePort()
-        note("Proton VPN: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}")
+        note("Proton VPN: connecting${if (location.isNotEmpty()) ", leaving from $location" else ""}${through?.let { " through local SOCKS $it" } ?: ""}")
         val ready = AtomicBoolean(false)
         val problem = AtomicReference("")
-        val args = listOf(Proton.exe(context).path, "connect", "--port", "$port", "--data", Proton.dir(context).path) + (if (location.isNotEmpty()) listOf("--country", location) else emptyList()) + Proton.proxyArgs(route)
+        val args = listOf(Proton.exe(context).path, "connect", "--port", "$port", "--data", Proton.dir(context).path) + (if (location.isNotEmpty()) listOf("--country", location) else emptyList()) + Proton.proxyArgs(route) +
+            (through?.let { listOf("--relay", "127.0.0.1:$it") } ?: emptyList())
         val p = run(args) { line ->
             val t = line.removePrefix("BRIDGE-PROTON ")
             when {

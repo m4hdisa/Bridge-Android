@@ -159,6 +159,18 @@ class Tunnels(private val context: Context, private val log: File, private val a
 
     // ---------- relays ----------
 
+    /** One of the user's own configs as the relay another config connects inside (see Store.serverRelays). */
+    fun ownServer(id: String, store: Store): Result {
+        val server = store.servers.firstOrNull { it.id == id } ?: throw IOException("The config chosen as the relay is no longer in Bridge; choose another relay")
+        note("Connecting to ${server.name} (your config) as the relay for your config")
+        progress(Step(R.string.progress_to, listOf(server.name)))
+        val relay = OwnRelay.open(context, server, log)
+        open += relay
+        if (off()) throw IOException("cancelled")
+        note("${server.name} answered (local SOCKS ${relay.port})")
+        return Result(relay.port, emptyList(), true)
+    }
+
     /** The way through one of the user's own servers, which Xray runs as a local SOCKS port (see OwnRelay). */
     private fun viaServer(id: String, hop: Hop, store: Store): Result {
         val server = store.servers.firstOrNull { it.id == id } ?: throw IOException("The server chosen as the relay is no longer in Bridge; choose another relay")

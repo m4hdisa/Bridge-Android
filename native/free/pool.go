@@ -279,6 +279,20 @@ func (p *Pool) discover(ctx context.Context) ([]Server, error) {
 	if len(regions) == 0 {
 		return nil, fmt.Errorf("the location %s is not offered any more; pick another one", p.region)
 	}
+	// "Fastest" on a network with many far-away places (1VPN has about 76) only tries the near ones:
+	// probing hundreds of servers stalls a phone, and a pool spread over continents keeps changing
+	// the country sites see, which breaks sign-ins.
+	if n, ok := p.network.(nearer); ok && p.region == "" {
+		var near []string
+		for _, l := range places {
+			if n.Near(l) {
+				near = append(near, l.Code)
+			}
+		}
+		if len(near) > 0 {
+			regions = near
+		}
+	}
 	p.login.Lock()
 	defer p.login.Unlock()
 	var all []Server
@@ -323,6 +337,9 @@ func (p *Pool) discover(ctx context.Context) ([]Server, error) {
 	}
 	return all, nil
 }
+
+// nearer is a network whose "Fastest" should only try the places near Iran.
+type nearer interface{ Near(l Location) bool }
 
 // shortage is the network answering that it has no server to give now, which passes by itself.
 type shortage struct{ why error }

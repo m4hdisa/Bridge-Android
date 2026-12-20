@@ -57,6 +57,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,13 +82,56 @@ import io.github.m4hdisa.bridge.WayTest
 import io.github.m4hdisa.bridge.WayTry
 import io.github.m4hdisa.bridge.Ways
 
-/** A box opened in place on the Servers page, like Free WARP's. */
+/** Inside a sheet a way's box drops its own card, since the sheet already is one. */
+internal val LocalInSheet = staticCompositionLocalOf { false }
+
+/** A way's box: a card of its own in place, or plain inside a sheet. */
+@Composable
+internal fun Modifier.boxCard(padding: Dp): Modifier =
+    if (LocalInSheet.current) fillMaxWidth().padding(vertical = 4.dp)
+    else fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape).padding(padding)
+
+/** A way's box, opened from its tile on the Free page. */
 @Composable
 private fun OpenBox(content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape).padding(8.dp),
+    Modifier.boxCard(8.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
     content = content,
 )
+
+/** A text key in the brand colour that shows or hides the part under it, its chevron turning. */
+@Composable
+internal fun FoldKey(label: String, open: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(ItemShape).clickable(onClick = onClick).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = Bridge.brand, modifier = Modifier.weight(1f))
+        Icon(Icons.ChevronDown, null, Modifier.size(16.dp).rotate(if (open) 180f else 0f), tint = Bridge.brand)
+    }
+}
+
+/** "Advanced": what carries a way (its relay), and the path drawn; folded until asked for. */
+@Composable
+private fun AdvancedPart(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
+    var open by rememberSaveable(kind) { mutableStateOf(false) }
+    FoldKey(stringResource(R.string.advanced), open) { open = !open }
+    if (open) {
+        // Lantern only uses the phone's own line, so there is no relay to choose.
+        if (kind in Ways.ALONE) {
+            Text(stringResource(R.string.way_relay) + ": " + stringResource(R.string.relay_own_internet), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+        } else {
+            RelayRow(model, kind, onPick)
+        }
+        PathDiagram(wayPathNodes(model, kind))
+    }
+}
+
+/** Free WARP's "Advanced", under its locations: its relay (none, or Firefox VPN when the user picks it) and the path. */
+@Composable
+internal fun WarpAdvanced(model: AppModel, onPick: (WayPick) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { AdvancedPart(model, WayKind.Warp, onPick) }
+}
 
 private fun lineOf(kind: WayKind) = when (kind) {
     WayKind.Psiphon -> R.string.way_psiphon
@@ -144,8 +190,7 @@ internal fun WayDetails(model: AppModel, kind: WayKind, onPick: (WayPick) -> Uni
             Text(stringResource(lineOf(kind)), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 4.dp))
             if (kind == WayKind.Proton) ProtonAccount(model)
             if (kind != WayKind.Proton || model.protonUser != null) ChoiceRow(stringResource(R.string.way_location), placeOption(model, kind, model.placeOf(kind))) { onPick(WayPick.Place(kind)) }
-            // Lantern and Proton VPN only use the phone's own line, so there is no relay to choose.
-            if (kind !in Ways.ALONE) RelayRow(model, kind, onPick)
+            AdvancedPart(model, kind, onPick)
             val udp = if (kind == WayKind.Psiphon || kind == WayKind.VpnGate || kind == WayKind.Proton) "" else " " + stringResource(R.string.way_no_udp)
             Text(stringResource(moreOf(kind)) + udp, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
             if (kind == WayKind.Tor) TorBridges(model)
@@ -176,6 +221,9 @@ internal fun ChainDetails(model: AppModel, onPick: (WayPick) -> Unit) {
                 ChoiceRow(stringResource(if (i == 0) R.string.way_relay else R.string.chain_tunnel), { WayMark(hop.kind, 20.dp) }, hop.kind.label) { onPick(WayPick.Part(i)) }
                 if (hop.kind != WayKind.Warp) ChoiceRow(stringResource(if (i == 0) R.string.way_relay_location else R.string.way_location), placeOption(model, hop.kind, hop.location)) { onPick(WayPick.PartPlace(i)) }
             }
+            var path by rememberSaveable { mutableStateOf(false) }
+            FoldKey(stringResource(R.string.show_path), path) { path = !path }
+            if (path) PathDiagram(chainPathNodes(model))
             Text(stringResource(R.string.chain_good), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
             Ways.PRESETS.forEachIndexed { i, (outer, inner) ->
                 if (usable(model, outer) && usable(model, inner) && outer in model.ways && inner in model.ways) {
@@ -212,7 +260,7 @@ private fun Marks(kinds: List<WayKind>) {
 
 /** What carries a way to its network. */
 @Composable
-private fun RelayRow(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
+internal fun RelayRow(model: AppModel, kind: WayKind, onPick: (WayPick) -> Unit) {
     val relay = model.relays[kind] ?: Relay.AUTO
     val chosen = relay.kind
     val server = relay.server?.let { id -> model.servers.firstOrNull { it.id == id } }

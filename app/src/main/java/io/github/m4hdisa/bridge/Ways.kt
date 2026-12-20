@@ -85,11 +85,15 @@ object Ways {
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
     val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Tor)
 
+    /** Ways that only go over the phone's own line, never inside another tunnel: Lantern's core reaches its servers by itself. */
+    val ALONE = setOf(WayKind.Lantern)
+
     /**
-     * Ways that only go over the phone's own line, never inside another tunnel: Lantern's core reaches
-     * its servers by itself, and Proton VPN is WireGuard, which needs UDP that the other tunnels don't carry.
+     * Ways that need UDP on the way to their servers: Proton VPN is WireGuard. They only go inside the
+     * ways in CARRIES_UDP (and the user's own servers); Psiphon, Opera, VeePN, 1VPN, Tor and Lantern carry TCP only.
      */
-    val ALONE = setOf(WayKind.Lantern, WayKind.Proton)
+    val NEEDS_UDP = setOf(WayKind.Proton)
+    val CARRIES_UDP = setOf(WayKind.Warp, WayKind.Firefox)
 
     /** What Store.selected holds for a way. */
     fun idOf(kind: WayKind): String = when (kind) {
@@ -109,9 +113,9 @@ object Ways {
 
     /**
      * Whether `inner` can run inside `outer`. A network inside itself adds nothing, and the ways in
-     * ALONE never run inside another (Lantern as on Windows).
+     * ALONE never run inside another (Lantern as on Windows), and those in NEEDS_UDP only inside one that carries UDP.
      */
-    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner !in ALONE
+    fun canNest(outer: WayKind, inner: WayKind): Boolean = outer != inner && inner !in ALONE && (inner !in NEEDS_UDP || outer in CARRIES_UDP)
 
     /** Tunnels worth trying first, outer then inner; the reasons are in strings.xml (way_why_*). */
     val PRESETS = listOf(
@@ -159,9 +163,10 @@ object Ways {
     /**
      * What the full test tries: each free way alone, then each inside each other, the ones worth trying
      * first in front. Lantern only alone: one Lantern runs at a time, and each try spends its daily allowance.
+     * Proton VPN only inside the ways that carry its UDP, never around another (its free plan is slow).
      */
     fun toTest(kinds: List<WayKind>): List<List<Hop>> {
-        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer !in ALONE && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
+        fun fits(outer: WayKind, inner: WayKind) = canNest(outer, inner) && outer != WayKind.VpnGate && outer !in ALONE && outer !in NEEDS_UDP && (inner != WayKind.VpnGate || outer in CARRIES_GATE)
         val pairs = kinds.flatMap { o -> kinds.filter { fits(o, it) }.map { o to it } }.sortedBy { if (it in PRESETS) 0 else 1 }
         return kinds.map { listOf(Hop(it)) } + pairs.map { (o, i) -> listOf(Hop(o), Hop(i)) }
     }

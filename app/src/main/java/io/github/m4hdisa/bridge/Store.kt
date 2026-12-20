@@ -72,6 +72,11 @@ const val AUTO = "auto"
 class Store(context: Context) {
     private val prefs = context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
 
+    companion object {
+        /** A config's own relay that says "no relay", even when the other configs go through a free way (see serverRelays). */
+        const val STRAIGHT = "straight"
+    }
+
     init {
         migrate()
     }
@@ -159,6 +164,29 @@ class Store(context: Context) {
     var through: String?
         get() = prefs.getString("through", null)?.takeIf { it == Ways.AUTO_FREE || Ways.kindOf(it) != null }
         set(value) = prefs.edit().putString("through", value).apply()
+
+    /**
+     * A config's own relay, which wins over `through` for that config: its id to STRAIGHT, a free way
+     * (Ways.idOf or Ways.AUTO_FREE), or another of the user's configs (its id; see OwnRelay).
+     * A config with no entry follows `through`.
+     */
+    var serverRelays: Map<String, String>
+        get() = runCatching {
+            val o = JSONObject(prefs.getString("serverRelays", null) ?: "{}")
+            o.keys().asSequence().associateWith { o.getString(it) }
+        }.getOrDefault(emptyMap())
+        set(value) = prefs.edit().putString("serverRelays", JSONObject(value).toString()).apply()
+
+    /** What the config `selected` goes through: its own relay when it has one that still makes sense, otherwise `through`. */
+    fun throughFor(selected: String): String? {
+        val own = serverRelays[selected] ?: return through
+        return when {
+            own == STRAIGHT -> null
+            own == Ways.AUTO_FREE || Ways.kindOf(own) != null -> own
+            own != selected && servers.any { it.id == own } -> own
+            else -> through
+        }
+    }
 
     /** The free ways' part of the Servers page is folded away, for people who only use their own configs. */
     var waysFolded: Boolean

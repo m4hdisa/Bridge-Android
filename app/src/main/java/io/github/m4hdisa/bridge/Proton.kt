@@ -56,8 +56,37 @@ object Proton {
      * A tunnel only for Proton's API (signing in, the server list, this phone's key) where the API is
      * blocked: one of the user's own servers, else WARP, Psiphon, Lantern or Tor. WireGuard itself still goes straight,
      * since Proton's servers are often reachable where its site isn't.
+     *
+     * Never Firefox VPN (it spends the user's Mozilla data), and never two at once: a route that is
+     * already open (say, for a sign-in or another try at connecting) is shared, and each way is tried
+     * at most once per call.
      */
-    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null): Opened? {
+    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null): Opened? = synchronized(routeLock) {
+        val open = shared?.takeIf { it.alive }
+        if (open == null) shared?.stop()
+        shared = open
+        val route = open ?: openRoute(context, halt, onVia)?.also { shared = it; users = 0 }
+        if (route == null) return@synchronized null
+        if (open != null) note(context, "Proton VPN: reaching its API through the way already open for it")
+        users++
+        var stopped = false
+        Opened(route.port, check = { route.alive }) {
+            synchronized(routeLock) {
+                if (stopped) return@synchronized
+                stopped = true
+                if (--users <= 0 && shared === route) {
+                    shared = null
+                    route.stop()
+                }
+            }
+        }
+    }
+
+    private val routeLock = Any()
+    private var shared: Opened? = null
+    private var users = 0
+
+    private fun openRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?): Opened? {
         note(context, "Proton VPN: its site is filtered here, so Bridge reaches it through another of its ways")
         val log = log(context)
         fun works(o: Opened) = Net.pingThroughSocks(o.port, 12_000)

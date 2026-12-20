@@ -329,8 +329,10 @@ private fun Networks(model: AppModel, index: Int, onPick: (WayPick?) -> Unit) {
     LaunchedEffect(Unit) { model.loadFox() }
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item { SheetTitle(stringResource(if (index == 0) R.string.way_relay else R.string.chain_tunnel)) }
-        // Lantern can carry another tunnel, but never runs inside one.
-        items(model.ways.filter { index == 0 || it !in Ways.ALONE }) { k ->
+        // Lantern can carry another tunnel, but never runs inside one; Proton VPN only inside one that carries UDP.
+        val inner = model.chain[1].kind
+        val outer = model.chain[0].kind
+        items(model.ways.filter { if (index == 0) inner !in Ways.NEEDS_UDP || it in Ways.CARRIES_UDP || it == inner else it !in Ways.ALONE && (it !in Ways.NEEDS_UDP || outer in Ways.CARRIES_UDP) }) { k ->
             PickRow(model.chain[index].kind == k, { WayMark(k) }, k.label, networkLine(model, k), enabled = usable(model, k)) {
                 val here = model.chain[index]
                 val other = model.chain[1 - index]
@@ -457,4 +459,79 @@ private fun ExitChip(model: AppModel, kind: WayKind?, onPick: (WayPick) -> Unit)
             Icon(Icons.ChevronDown, null, Modifier.size(14.dp), tint = Bridge.mutedForeground)
         }
     }
+}
+
+// ---------- the path in a box ----------
+
+/** One stop on a drawn path: its mark, what it is (You, Relay, Tunnel, Leaves) and its name; lit ones are Bridge's parts. */
+class PathNode(val role: String, val name: String, val lit: Boolean, val mark: @Composable () -> Unit)
+
+/** A still drawing of the path, from this phone to where traffic leaves, each stop named under it. */
+@Composable
+fun PathDiagram(nodes: List<PathNode>, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().clip(ItemShape).background(Bridge.background).border(1.dp, Bridge.border, ItemShape).padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        nodes.forEachIndexed { i, n ->
+            if (i > 0) PathLine(false, true, Modifier.weight(1f))
+            Column(Modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Node(Modifier.semantics { contentDescription = "${n.role} ${n.name}" }, pickable = n.lit) { n.mark() }
+                Spacer(Modifier.height(4.dp))
+                Text(n.role, style = MaterialTheme.typography.labelSmall, color = if (n.lit) Bridge.brand else Bridge.foreground, maxLines = 1)
+                Text(n.name, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal), color = Bridge.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** The first stop of every path: this phone, with the home country's flag when it is known. */
+@Composable
+fun youNode(model: AppModel): PathNode {
+    val home = model.homeCountry
+    return PathNode(stringResource(R.string.way_you), home?.let { countryName(it) }.orEmpty(), false) {
+        if (home != null) RoundFlag(home, 20.dp) else Icon(Icons.Smartphone, null, Modifier.size(17.dp), tint = Bridge.mutedForeground)
+    }
+}
+
+/** A free way's path: you, its relay when it has one, the way itself, and where it leaves. */
+@Composable
+fun wayPathNodes(model: AppModel, kind: WayKind): List<PathNode> {
+    val relay = (model.relays[kind] ?: Relay.AUTO).let { if (kind in Ways.ALONE) Relay.NONE else it }
+    val server = relay.server?.let { id -> model.servers.firstOrNull { it.id == id } }
+    // Firefox VPN goes straight unless a relay is chosen; "automatic" means none for it.
+    val hasRelay = !relay.none && (relay.kind != null || server != null || kind != WayKind.Firefox)
+    val insideRelay = relay.kind != null || server != null
+    val relayName = stringResource(R.string.way_relay)
+    return buildList {
+        add(youNode(model))
+        if (hasRelay) {
+            val chosen = relay.kind
+            add(
+                when {
+                    server != null -> PathNode(relayName, server.name, true) { Icon(Icons.Server, null, Modifier.size(16.dp), tint = Bridge.brand) }
+                    chosen != null -> PathNode(relayName, chosen.label, true) { WayMark(chosen, 20.dp) }
+                    else -> PathNode(relayName, stringResource(R.string.way_relay_auto), true) { Icon(Icons.Sparkles, null, Modifier.size(16.dp), tint = Bridge.brand) }
+                },
+            )
+        }
+        add(PathNode(stringResource(R.string.chain_tunnel), kind.label, true) { WayMark(kind, 20.dp) })
+        // Inside a relay WARP has no countries of its own.
+        val place = if (kind == WayKind.Warp && insideRelay) PlaceOption("", null, stringResource(R.string.way_any)) else placeOption(model, kind, model.placeOf(kind))
+        add(PathNode(stringResource(R.string.path_leaves), place.title, false) { RoundFlag(place.flag, 20.dp) })
+    }
+}
+
+/** The advanced connection's path: you, its relay, its tunnel, and where the tunnel leaves. */
+@Composable
+fun chainPathNodes(model: AppModel): List<PathNode> {
+    val outer = model.chain[0]
+    val inner = model.chain[1]
+    val place = if (inner.kind == WayKind.Warp) PlaceOption("", null, stringResource(R.string.way_any)) else placeOption(model, inner.kind, inner.location)
+    return listOf(
+        youNode(model),
+        PathNode(stringResource(R.string.way_relay), outer.kind.label, true) { WayMark(outer.kind, 20.dp) },
+        PathNode(stringResource(R.string.chain_tunnel), inner.kind.label, true) { WayMark(inner.kind, 20.dp) },
+        PathNode(stringResource(R.string.path_leaves), place.title, false) { RoundFlag(place.flag, 20.dp) },
+    )
 }

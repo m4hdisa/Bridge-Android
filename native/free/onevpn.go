@@ -94,6 +94,11 @@ func (o *OneVPN) Locations(ctx context.Context) ([]Location, error) {
 	return out, nil
 }
 
+// The countries near Iran that "Fastest" tries; a place the user picks by name always works.
+var onevpnNear = map[string]bool{"DE": true, "NL": true, "TR": true, "AE": true, "FR": true, "GB": true, "AT": true, "CH": true, "SE": true, "FI": true, "PL": true, "RO": true, "BG": true, "AM": true, "GE": true, "IT": true, "ES": true, "CZ": true, "HU": true}
+
+func (o *OneVPN) Near(l Location) bool { return onevpnNear[strings.ToUpper(l.Country)] }
+
 func (o *OneVPN) Servers(ctx context.Context, region string) ([]Server, error) {
 	places, err := o.list(ctx)
 	if err != nil {

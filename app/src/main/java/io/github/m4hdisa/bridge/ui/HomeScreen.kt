@@ -208,7 +208,7 @@ private fun ConnectionCard(model: AppModel, canConnect: Boolean, mapHeight: Dp) 
                     Lead { Icon(Icons.CircleAlert, null, Modifier.size(20.dp), tint = Bridge.destructive) }
                     // No way through for Free WARP: Bridge runs the SNI finder by itself meanwhile (see findWarpNamesAfterFailure).
                     val line = if (model.findingNames) "$error\n${stringResource(R.string.warp_finding_names)}" else error
-                    TitleAndLine(stringResource(R.string.could_not_connect), line, Modifier.weight(1f), lines = if (model.findingNames) 6 else 3)
+                    TitleAndLine(stringResource(R.string.could_not_connect), line, Modifier.weight(1f), lines = if (model.findingNames) 10 else 8)
                     Box(Modifier.padding(start = 4.dp)) { IconAction(Icons.X, stringResource(R.string.close), { model.clearError() }) }
                 }
                 status == VpnState.Status.Stopped -> {

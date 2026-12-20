@@ -150,6 +150,10 @@ class AppModel(context: Context) {
     var waysFolded by mutableStateOf(store.waysFolded)
         private set
 
+    /** Configs with a relay of their own (see Store.serverRelays). */
+    var serverRelays by mutableStateOf(store.serverRelays)
+        private set
+
     /** The locations VeePN and VPN Gate offer, once they were asked. */
     var offered by mutableStateOf<Map<WayKind, List<FreePlace>>>(emptyMap())
         private set
@@ -920,6 +924,11 @@ class AppModel(context: Context) {
             if (id != before) reconnect()
             return
         }
+        // A config with another relay than the one in use needs its relay opened first.
+        if (status != VpnState.Status.Stopped && id != before && !Ways.isWay(id) && !Ways.isWay(before) && store.throughFor(id) != store.throughFor(before)) {
+            reconnect()
+            return
+        }
         val session = VpnState.session
         if (session != null && running) {
             val tag = if (id == AUTO) AUTO.takeIf { session.tags.size > 1 } else session.tags[id]
@@ -1027,6 +1036,22 @@ class AppModel(context: Context) {
         through = id
         if (!waySelected && status != VpnState.Status.Stopped) reconnect()
     }
+
+    /**
+     * Gives one config a relay of its own: null follows `through`, Store.STRAIGHT goes straight, else a
+     * free way's id or another config's id. A connection on that config starts again with it.
+     */
+    fun changeServerRelay(serverId: String, id: String?) {
+        if (serverRelays[serverId] == id) return
+        val before = store.throughFor(serverId)
+        val next = if (id == null) serverRelays - serverId else serverRelays + (serverId to id)
+        store.serverRelays = next
+        serverRelays = next
+        if (selected == serverId && status != VpnState.Status.Stopped && store.throughFor(serverId) != before) reconnect()
+    }
+
+    /** What a config goes through now: its own relay, or what all configs go through. */
+    fun throughFor(serverId: String): String? = store.throughFor(serverId)
 
     fun foldWays(folded: Boolean) {
         store.waysFolded = folded
@@ -1324,6 +1349,12 @@ class AppModel(context: Context) {
 
     fun removeServer(server: Server) {
         store.removeServer(server.id)
+        // Its own relay goes with it; configs that used it as their relay follow the others again.
+        if (serverRelays.keys.contains(server.id) || serverRelays.values.contains(server.id)) {
+            val next = serverRelays.filter { (k, v) -> k != server.id && v != server.id }
+            store.serverRelays = next
+            serverRelays = next
+        }
         reload()
     }
 
@@ -1415,7 +1446,9 @@ class AppModel(context: Context) {
                     ui {
                         foxAccounts = accounts
                         // Opening the box measures the locations by itself, connected or not, at most every 10 minutes, as on Windows.
-                        if (accounts.any { it.ready } && System.currentTimeMillis() - foxMeasuredAt >= FOX_PING_EVERY_MS) pingFox(fresh = false)
+                        // Not while a connection is starting: the measurement turns Firefox VPN on in each
+                        // location in turn, which competes with the way being opened and spends Mozilla data.
+                        if (accounts.any { it.ready } && status != VpnState.Status.Starting && System.currentTimeMillis() - foxMeasuredAt >= FOX_PING_EVERY_MS) pingFox(fresh = false)
                         if (locations.isNotEmpty()) foxLocations = locations
                         foxError = null
                     }

@@ -46,11 +46,14 @@ class WaysTest {
         for (kind in WayKind.entries) assertTrue(WayKind.Lantern !in Ways.relayOrder(kind))
         assertFalse(Ways.canNest(WayKind.Warp, WayKind.Lantern))
         assertTrue(Ways.canNest(WayKind.Lantern, WayKind.Opera))
-        // Proton VPN is WireGuard: own line only, never picked as a relay by itself.
-        assertEquals(listOf(null), Ways.relayOrder(WayKind.Proton))
+        // Proton VPN is WireGuard: its own line first, then WARP, which carries UDP; never picked as a relay by itself.
+        assertEquals(listOf(null, WayKind.Warp), Ways.relayOrder(WayKind.Proton))
+        assertEquals(listOf(null, WayKind.Warp), Ways.relayOrder(WayKind.Proton, last = Ways.Past(WayKind.Warp)))
         for (kind in WayKind.entries) assertTrue(WayKind.Proton !in Ways.relayOrder(kind))
-        assertFalse(Ways.canNest(WayKind.Warp, WayKind.Proton))
-        assertFalse(Ways.canNest(WayKind.Lantern, WayKind.Proton))
+        assertTrue(Ways.canNest(WayKind.Warp, WayKind.Proton))
+        assertTrue(Ways.canNest(WayKind.Firefox, WayKind.Proton))
+        // Only ways that carry UDP: never inside the TCP-only ones.
+        for (k in listOf(WayKind.Psiphon, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.Tor, WayKind.Lantern, WayKind.VpnGate)) assertFalse(Ways.canNest(k, WayKind.Proton))
     }
 
     @Test
@@ -60,7 +63,8 @@ class WaysTest {
         assertEquals(Ways.PRESETS.toSet(), all.filter { it.size == 2 }.take(Ways.PRESETS.size).map { it[0].kind to it[1].kind }.toSet())
         assertTrue(all.none { it.size == 2 && (it[0].kind == it[1].kind || it[0].kind == WayKind.VpnGate) })
         assertTrue(all.none { it.size == 2 && WayKind.Lantern in it.map { h -> h.kind } })
-        assertTrue(all.none { it.size == 2 && WayKind.Proton in it.map { h -> h.kind } })
+        // Proton VPN only inside a way that carries its UDP, never around another.
+        assertTrue(all.filter { it.size == 2 && WayKind.Proton in it.map { h -> h.kind } }.all { it[1].kind == WayKind.Proton && it[0].kind in Ways.CARRIES_UDP })
         assertEquals(all.size, all.toSet().size)
     }
 

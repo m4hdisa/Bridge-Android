@@ -68,6 +68,7 @@ import io.github.m4hdisa.bridge.ui.BridgeTheme
 import io.github.m4hdisa.bridge.ui.BusyBar
 import io.github.m4hdisa.bridge.ui.ConnectedLight
 import io.github.m4hdisa.bridge.ui.EnterLinkDialog
+import io.github.m4hdisa.bridge.ui.FreePage
 import io.github.m4hdisa.bridge.ui.HomeScreen
 import io.github.m4hdisa.bridge.ui.Icons
 import io.github.m4hdisa.bridge.ui.ItemShape
@@ -81,7 +82,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-enum class Screen { Home, Servers, Apps, Logs, Settings }
+enum class Screen { Home, Free, Servers, Apps, Logs, Settings }
 
 class MainActivity : AppCompatActivity() {
     private val model by lazy { App.model(this) }
@@ -253,7 +254,9 @@ private fun BridgeApp(model: AppModel, page: Screen, onPage: (Screen) -> Unit, o
                 }
                 // Each page lays itself out: the dashboard fits the screen, the others scroll what they need to.
                 when (page) {
-                    Screen.Home -> HomeScreen(model, onConnect = onConnect, onOpenServers = { onPage(Screen.Servers) }, onAdd = { addSheet = true })
+                    // The server box opens the page of what is chosen: Free for a free way, Servers for a config.
+                    Screen.Home -> HomeScreen(model, onConnect = onConnect, onOpenServers = { onPage(if (model.waySelected) Screen.Free else Screen.Servers) }, onAdd = { addSheet = true })
+                    Screen.Free -> FreePage(model, onPublic = { publicDialog = true }, onPicked = { onPage(Screen.Home) })
                     Screen.Servers -> ServersPage(model, onAdd = { addSheet = true }, onPublic = { publicDialog = true }, onPicked = { onPage(Screen.Home) })
                     Screen.Apps -> AppsPage(model, appFilter, { appFilter = it }, onBack = { onPage(Screen.Settings) })
                     Screen.Logs -> LogsPage(log)
@@ -281,7 +284,8 @@ private fun BridgeApp(model: AppModel, page: Screen, onPage: (Screen) -> Unit, o
     if (publicDialog) {
         PublicConfigsDialog(onConfirm = {
             publicDialog = false
-            onPage(Screen.Servers)
+            // The public list lives on the Free page.
+            onPage(Screen.Free)
             model.findPublic()
         }, onDismiss = { publicDialog = false })
     }
@@ -293,6 +297,7 @@ private fun NavBar(page: Screen, onPage: (Screen) -> Unit) {
     // Apps lives in Settings now (Per-App is a setting on a phone).
     val items: List<Triple<Screen, Int, Pair<ImageVector, ImageVector>>> = listOf(
         Triple(Screen.Home, R.string.nav_home, Icons.SquaresFour to Icons.SquaresFourFill),
+        Triple(Screen.Free, R.string.nav_free, Icons.Gift to Icons.GiftFill),
         Triple(Screen.Servers, R.string.nav_servers, Icons.GlobeHemisphereWest to Icons.GlobeHemisphereWestFill),
         Triple(Screen.Logs, R.string.nav_logs, Icons.Scroll to Icons.ScrollFill),
         Triple(Screen.Settings, R.string.nav_settings, Icons.GearSix to Icons.GearSixFill),
@@ -302,8 +307,9 @@ private fun NavBar(page: Screen, onPage: (Screen) -> Unit) {
     // The bar has to fit between the screen's edges: narrower icons first, then no name beside the chosen one.
     val config = LocalConfiguration.current
     val room = config.screenWidthDp / config.fontScale
-    val iconWidth = if (room >= 400) 60.dp else if (room >= 360) 52.dp else 48.dp
-    val showName = room >= 360
+    // Five pages: 60dp icons from 440dp, 48dp from 390dp; below that 44dp and no name beside the chosen one.
+    val iconWidth = if (room >= 440) 60.dp else if (room >= 390) 48.dp else 44.dp
+    val showName = room >= 390
     // A floating bar as wide as what's in it: the chosen page grows into a lit pill with its name; the others are icons.
     Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
         Row(

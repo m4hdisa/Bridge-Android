@@ -6,7 +6,7 @@
 //
 //	libproton.so login  --data DIR        reads the e-mail or user name, then the password, one a line, from stdin
 //	libproton.so places --data DIR        the countries this account can use
-//	libproton.so connect --data DIR --port P [--country CC]
+//	libproton.so connect --data DIR --port P [--country CC] [--relay HOST:PORT]
 //	libproton.so logout --data DIR
 //
 // Every line meant for Bridge starts with "BRIDGE-PROTON ".
@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -94,6 +95,7 @@ func main() {
 	fs.StringVar(&appVersion, "app", appVersion, "the x-pm-appversion header")
 	dns := fs.String("dns", "", "the phone's DNS servers, comma-separated; Go can't find them by itself on Android")
 	apiProxy := fs.String("api-proxy", "", "a local SOCKS5 port (host:port) for Proton's API, where the API is blocked; WireGuard still goes straight")
+	relay := fs.String("relay", "", "connect: a local SOCKS5 port (host:port) of another way that carries UDP; WireGuard (and the API, without --api-proxy) goes through it")
 	_ = fs.Parse(os.Args[2:])
 	_ = os.MkdirAll(*data, 0o700)
 	for _, d := range strings.Split(*dns, ",") {
@@ -102,8 +104,12 @@ func main() {
 		}
 	}
 	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: directDial, TLSHandshakeTimeout: 20 * time.Second}}}
-	if *apiProxy != "" {
-		c.http = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(*apiProxy), TLSHandshakeTimeout: 30 * time.Second}}
+	apiVia := *apiProxy
+	if apiVia == "" && cmd == "connect" {
+		apiVia = *relay
+	}
+	if apiVia != "" {
+		c.http = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(apiVia), TLSHandshakeTimeout: 30 * time.Second}}
 	}
 	var err error
 	switch cmd {
@@ -113,7 +119,7 @@ func main() {
 	case "places":
 		err = c.places()
 	case "connect":
-		err = c.connect(*port, strings.ToUpper(*country), *apiProxy != "")
+		err = c.connect(*port, strings.ToUpper(*country), apiVia != "", *relay)
 	case "logout":
 		c.logout()
 	default:
@@ -681,13 +687,22 @@ func wireguardKey(k ed25519.PrivateKey) []byte {
 // Proton's WireGuard servers answer on these ports; filters often only block the first.
 var wgPorts = []int{51820, 443, 88, 1224, 500, 4500}
 
-func (c *client) connect(port int, country string, routed bool) error {
+func (c *client) connect(port int, country string, routed bool, relay string) error {
 	if port == 0 {
 		return errors.New("--port is needed")
 	}
+	if relay != "" {
+		// Before anything else: a way that can't carry UDP would only make every server look dead.
+		s, err := dialAssociate(relay)
+		if err != nil {
+			return fmt.Errorf("%s can't carry WireGuard's UDP: %v", relay, err)
+		}
+		s.close()
+		say("NOTE WireGuard goes through %s", relay)
+	}
 	var list []logical
 	var err error
-	if saved, serr := c.saved(); serr == nil && !routed && c.keyValid() {
+	if saved, serr := c.saved(); serr == nil && (!routed || relay != "") && c.keyValid() {
 		// Proton's site is filtered in places like Iran; with the key and the list from last time it isn't needed.
 		list = saved
 	} else {
@@ -727,17 +742,17 @@ func (c *client) connect(port int, country string, routed bool) error {
 				continue
 			}
 			if tried == 3 {
-				return errors.New("no Proton server let traffic through from here")
+				return noServer(relay)
 			}
 			tried++
 			ports := wgPorts
-			if tried > 1 {
+			if tried > 1 || relay != "" {
 				// The first server showed which ports pass; the next ones get the two most common.
 				ports = wgPorts[:2]
 			}
 			for _, p := range ports {
 				say("TRYING %s %s:%d", l.Name, s.EntryIP, p)
-				t, err := open(private, s.X25519PublicKey, net.JoinHostPort(s.EntryIP, fmt.Sprint(p)))
+				t, err := open(private, s.X25519PublicKey, net.JoinHostPort(s.EntryIP, fmt.Sprint(p)), relay)
 				if err != nil {
 					say("NOTE %s: %v", l.Name, err)
 					continue
@@ -755,15 +770,23 @@ func (c *client) connect(port int, country string, routed bool) error {
 			}
 		}
 	}
+	return noServer(relay)
+}
+
+func noServer(relay string) error {
+	if relay != "" {
+		return fmt.Errorf("Proton's server didn't answer through %s", relay)
+	}
 	return errors.New("no Proton server let traffic through from here")
 }
 
 type tunnel struct {
-	dev *device.Device
-	net *netstack.Net
+	dev   *device.Device
+	net   *netstack.Net
+	relay bool
 }
 
-func open(private ed25519.PrivateKey, serverKey, endpoint string) (*tunnel, error) {
+func open(private ed25519.PrivateKey, serverKey, endpoint, relay string) (*tunnel, error) {
 	peer, err := base64.StdEncoding.DecodeString(serverKey)
 	if err != nil || len(peer) != 32 {
 		return nil, errors.New("Proton gave a server key Bridge can't read")
@@ -772,7 +795,11 @@ func open(private ed25519.PrivateKey, serverKey, endpoint string) (*tunnel, erro
 	if err != nil {
 		return nil, err
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	bind := conn.NewDefaultBind()
+	if relay != "" {
+		bind = &socksBind{proxy: relay}
+	}
+	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	conf := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
 		hex.EncodeToString(wireguardKey(private)), hex.EncodeToString(peer), endpoint)
 	if err := dev.IpcSet(conf); err != nil {
@@ -783,13 +810,18 @@ func open(private ed25519.PrivateKey, serverKey, endpoint string) (*tunnel, erro
 		dev.Close()
 		return nil, err
 	}
-	return &tunnel{dev, tnet}, nil
+	return &tunnel{dev, tnet, relay != ""}, nil
 }
 
 // works opens a connection through the tunnel, which only happens once WireGuard's handshake is done.
 func (t *tunnel) works(ctx context.Context) bool {
+	wait := 8 * time.Second
+	if t.relay {
+		// One more hop: the handshake takes longer through another way.
+		wait = 15 * time.Second
+	}
 	for _, target := range []string{"1.1.1.1:443"} {
-		c, cancel := context.WithTimeout(ctx, 8*time.Second)
+		c, cancel := context.WithTimeout(ctx, wait)
 		conn, err := t.net.DialContext(c, "tcp", target)
 		cancel()
 		if err == nil {
@@ -963,4 +995,256 @@ func (t *tunnel) associate(ctx context.Context, c net.Conn) {
 		}
 	}()
 	_, _ = io.Copy(io.Discard, c)
+}
+
+// ---------- WireGuard through another way (SOCKS5 UDP ASSOCIATE) ----------
+
+// udpSession is one UDP ASSOCIATE (RFC 1928): the TCP connection that keeps it alive and the UDP
+// socket that sends to the address the SOCKS server gave.
+type udpSession struct {
+	ctrl net.Conn
+	udp  *net.UDPConn
+	dead chan struct{}
+	once sync.Once
+}
+
+func (s *udpSession) close() {
+	s.once.Do(func() {
+		close(s.dead)
+		s.ctrl.Close()
+		s.udp.Close()
+	})
+}
+
+// dialAssociate asks the SOCKS5 port at proxy for a UDP relay.
+func dialAssociate(proxy string) (*udpSession, error) {
+	c, err := net.DialTimeout("tcp", proxy, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+		c.Close()
+		return nil, err
+	}
+	hello := make([]byte, 2)
+	if _, err := io.ReadFull(c, hello); err != nil || hello[0] != 5 || hello[1] != 0 {
+		c.Close()
+		return nil, errors.New("it wants a password")
+	}
+	// The address we'll send from isn't known yet: zeros, as RFC 1928 allows.
+	if _, err := c.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		c.Close()
+		return nil, err
+	}
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(c, head); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if head[0] != 5 || head[1] != 0 {
+		c.Close()
+		return nil, fmt.Errorf("it refused UDP (reply %d)", head[1])
+	}
+	address, err := readAddress(c, head[3])
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	_ = c.SetDeadline(time.Time{})
+	host, portText, _ := net.SplitHostPort(address)
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		// "Send to the same place you reached me": the SOCKS server's own address.
+		host, _, _ = net.SplitHostPort(proxy)
+	}
+	to, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, portText))
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	u, err := net.DialUDP("udp", nil, to)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	s := &udpSession{ctrl: c, udp: u, dead: make(chan struct{})}
+	go func() {
+		// The relay lasts as long as this connection; when it ends, the session is over.
+		_, _ = io.Copy(io.Discard, c)
+		s.close()
+	}()
+	return s, nil
+}
+
+// relayEndpoint is a WireGuard server's address as seen through the relay.
+type relayEndpoint struct{ ap netip.AddrPort }
+
+func (e relayEndpoint) ClearSrc()           {}
+func (e relayEndpoint) SrcToString() string { return "" }
+func (e relayEndpoint) DstToString() string { return e.ap.String() }
+func (e relayEndpoint) DstToBytes() []byte  { b, _ := e.ap.MarshalBinary(); return b }
+func (e relayEndpoint) DstIP() netip.Addr   { return e.ap.Addr() }
+func (e relayEndpoint) SrcIP() netip.Addr   { return netip.Addr{} }
+
+// socksBind is a conn.Bind that carries WireGuard's datagrams through a SOCKS5 port, opening the
+// UDP relay again whenever it drops.
+type socksBind struct {
+	proxy string
+	mu    sync.Mutex
+	open  *bindRun
+}
+
+// bindRun is one Open..Close of the bind; its receive function ends when it is closed.
+type bindRun struct {
+	mu     sync.Mutex
+	s      *udpSession
+	closed bool
+	done   chan struct{}
+}
+
+func (b *socksBind) Open(uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open != nil {
+		return nil, 0, conn.ErrBindAlreadyOpen
+	}
+	r := &bindRun{done: make(chan struct{})}
+	b.open = r
+	return []conn.ReceiveFunc{func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+		return b.receive(r, packets, sizes, eps)
+	}}, 0, nil
+}
+
+func (b *socksBind) Close() error {
+	b.mu.Lock()
+	r := b.open
+	b.open = nil
+	b.mu.Unlock()
+	if r != nil {
+		r.mu.Lock()
+		if !r.closed {
+			r.closed = true
+			close(r.done)
+			if r.s != nil {
+				r.s.close()
+			}
+		}
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+func (b *socksBind) current() *bindRun {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.open
+}
+
+// session returns the run's UDP relay, opening it (again) if needed.
+func (b *socksBind) session(r *bindRun) (*udpSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, net.ErrClosed
+	}
+	if r.s != nil {
+		select {
+		case <-r.s.dead:
+			r.s = nil
+		default:
+			return r.s, nil
+		}
+	}
+	s, err := dialAssociate(b.proxy)
+	if err != nil {
+		return nil, err
+	}
+	r.s = s
+	return s, nil
+}
+
+func (b *socksBind) receive(r *bindRun, packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+	buf := make([]byte, 65535)
+	for {
+		s, err := b.session(r)
+		if errors.Is(err, net.ErrClosed) {
+			return 0, net.ErrClosed
+		}
+		if err != nil {
+			select {
+			case <-r.done:
+				return 0, net.ErrClosed
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		n, err := s.udp.Read(buf)
+		if err != nil {
+			s.close()
+			continue
+		}
+		// RSV RSV FRAG ATYP ADDR PORT DATA; fragments aren't used by anyone, so they're dropped.
+		if n < 4 || buf[2] != 0 {
+			continue
+		}
+		rd := bytes.NewReader(buf[3:n])
+		kind, _ := rd.ReadByte()
+		address, err := readAddress(rd, kind)
+		if err != nil {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			continue
+		}
+		payload := buf[n-rd.Len() : n]
+		if len(packets) == 0 || len(payload) > len(packets[0]) {
+			continue
+		}
+		sizes[0] = copy(packets[0], payload)
+		eps[0] = relayEndpoint{netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}
+		return 1, nil
+	}
+}
+
+func (b *socksBind) Send(bufs [][]byte, ep conn.Endpoint) error {
+	r := b.current()
+	if r == nil {
+		return net.ErrClosed
+	}
+	s, err := b.session(r)
+	if err != nil {
+		return err
+	}
+	to := ep.DstIP().Unmap()
+	var port uint16
+	if e, ok := ep.(relayEndpoint); ok {
+		port = e.ap.Port()
+	} else if ap, err := netip.ParseAddrPort(ep.DstToString()); err == nil {
+		port = ap.Port()
+	}
+	head := []byte{0, 0, 0, 1}
+	if to.Is6() {
+		head[3] = 4
+	}
+	head = append(head, to.AsSlice()...)
+	head = append(head, byte(port>>8), byte(port))
+	for _, p := range bufs {
+		if _, err := s.udp.Write(append(head[:len(head):len(head)], p...)); err != nil {
+			s.close()
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *socksBind) SetMark(uint32) error { return nil }
+func (b *socksBind) BatchSize() int       { return 1 }
+
+func (b *socksBind) ParseEndpoint(s string) (conn.Endpoint, error) {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return nil, err
+	}
+	return relayEndpoint{netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}, nil
 }

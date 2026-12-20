@@ -84,6 +84,8 @@ import androidx.compose.ui.unit.sp
 import io.github.m4hdisa.bridge.AUTO
 import io.github.m4hdisa.bridge.AppModel
 import io.github.m4hdisa.bridge.Fox
+import io.github.m4hdisa.bridge.OwnRelay
+import io.github.m4hdisa.bridge.Store
 import io.github.m4hdisa.bridge.WayKind
 import io.github.m4hdisa.bridge.R
 import io.github.m4hdisa.bridge.Pings
@@ -97,15 +99,16 @@ import kotlinx.coroutines.launch
 private const val TAB_ALL = "all"
 private const val TAB_MANUAL = "manual"
 
-/** What a bottom sheet of this page is about. */
-private sealed interface Sheet {
+/** What a bottom sheet about configs is about; the Servers and Free pages both open them. */
+internal sealed interface Sheet {
     data class Config(val server: Server) : Sheet
     data class Source(val subscription: Subscription?, val servers: List<Server>) : Sheet
 }
 
 /**
- * The Servers page: Free WARP and Auto on top, then one source at a time behind tabs that stay in
- * view, its usage in one card and its servers fastest first. Choosing one goes back to the
+ * The Servers page: the user's own configs only (the free ways and the public list are on the Free
+ * page). Auto and what the configs go through on top, then one source at a time behind tabs that
+ * stay in view, its usage in one card and its servers fastest first. Choosing one goes back to the
  * dashboard; everything else about a server or a source is in a sheet behind "more".
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -113,9 +116,10 @@ private sealed interface Sheet {
 fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPicked: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val subscriptions = model.subscriptions.filter { !it.public }
+    val publicIds = model.subscriptions.filter { it.public }.map { it.id }.toSet()
     // Lowest ping first in every list, then the untested, then the ones that failed (as on Windows).
-    val servers = remember(model.servers) { Pings.byPing(model.servers) { it.delay } }
-    val subscriptions = model.subscriptions
+    val servers = remember(model.servers, publicIds) { Pings.byPing(model.servers.filter { it.subscription !in publicIds }) { it.delay } }
     val manual = servers.filter { s -> s.subscription == null || subscriptions.none { it.id == s.subscription } }
     fun inTab(id: String) = when (id) {
         TAB_ALL -> servers
@@ -129,22 +133,8 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
-    var qr by remember { mutableStateOf<Server?>(null) }
     var showUnusable by remember(tab) { mutableStateOf(false) }
-    // Free WARP's and Firefox VPN's boxes open in place, like a section of configs: "warp", "fox" or none.
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
-    var signingIn by remember { mutableStateOf(false) }
-    var pick by remember { mutableStateOf<WayPick?>(null) }
     var throughOpen by remember { mutableStateOf(false) }
-    // A tile's first tap puts its way in use and opens its box; later taps open and close the box.
-    fun tap(key: String, id: String?, canUse: Boolean = true) {
-        if (id != null && canUse && model.selected != id) {
-            model.pickWay(id)
-            open = key
-        } else {
-            open = if (open == key) null else key
-        }
-    }
     val tabs = buildList {
         add(TAB_ALL)
         addAll(subscriptions.filter { s -> servers.any { it.subscription == s.id } || s.id in model.updating }.map { it.id })
@@ -162,9 +152,9 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
     }
     fun label(id: String): String? = when (id) {
         TAB_ALL, TAB_MANUAL -> null
-        else -> subscriptions.firstOrNull { it.id == id }?.let { if (it.public) context.getString(R.string.public_short) else it.name }
+        else -> subscriptions.firstOrNull { it.id == id }?.name
     }
-    fun sourceName(s: Server): String = subscriptions.firstOrNull { it.id == s.subscription }?.let { if (it.public) context.getString(R.string.public_short) else it.name } ?: context.getString(R.string.manual_short)
+    fun sourceName(s: Server): String = sourceOf(context, model, s)
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (searching) {
@@ -178,7 +168,7 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
         } else {
             AppHeader(stringResource(R.string.nav_servers), { HeaderTile(Icons.GlobeHemisphereWestFill) }) {
                 HeaderAction(Icons.Search, stringResource(R.string.search_configs), { searching = true }, enabled = servers.isNotEmpty())
-                HeaderAction(Icons.Zap, stringResource(R.string.test_all), { model.measure() }, enabled = servers.isNotEmpty())
+                HeaderAction(Icons.Zap, stringResource(R.string.test_all), { model.measure(servers) }, enabled = servers.isNotEmpty())
                 HeaderAction(Icons.Plus, stringResource(R.string.add_servers), onAdd)
             }
         }
@@ -197,51 +187,12 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
                 }
                 return@LazyColumn
             }
-            // The free ways, each a tile like Free WARP's, in a part that folds away for people who only use their own configs.
-            val freeKinds = Ways.FREE.filter { it in model.ways }
-            if (model.warpAvailable || model.foxAvailable || freeKinds.isNotEmpty()) {
-                item(key = "ways-head") {
-                    WaysHeader(model) {
-                        val fold = !model.waysFolded
-                        model.foldWays(fold)
-                        if (fold) open = null
-                    }
-                }
-                if (!model.waysFolded) {
-                    item(key = "ways-grid") {
-                        FreeGrid(model, freeKinds, open) { key ->
-                            when (key) {
-                                "warp" -> tap(key, Warp.ID)
-                                // Signed in, the first tap puts Firefox VPN in use too; before that it only opens.
-                                "fox" -> tap(key, Fox.ID, model.foxAccounts?.any { it.ready } == true)
-                                "auto" -> tap(key, Ways.AUTO_FREE)
-                                "chain" -> tap(key, Ways.CHAIN)
-                                "test" -> tap(key, null)
-                                else -> WayKind.of(key)?.let { tap(key, Ways.idOf(it), usable(model, it)) }
-                            }
-                        }
-                    }
-                    item(key = "way-box") {
-                        val shown = open
-                        AnimatedVisibility(shown != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                            when (shown) {
-                                "warp" -> if (model.warpAvailable) WarpLocations(model)
-                                "fox" -> if (model.foxAvailable) FoxBox(model) { signingIn = true }
-                                "auto" -> AutoFreeBox(model)
-                                "chain" -> ChainDetails(model) { pick = it }
-                                "test" -> TestBox(model, onPicked)
-                                else -> WayKind.of(shown)?.let { kind -> WayDetails(model, kind) { pick = it } }
-                            }
-                        }
-                    }
-                }
-            }
             if (servers.isEmpty() && subscriptions.isEmpty()) {
                 item(key = "empty") { EmptyServers(model, onAdd, onPublic) }
                 return@LazyColumn
             }
             item(key = "configs-top") {
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (usable.size > 1) {
                         SmartTile(model.autoSelected, { Icon(Icons.Zap, null, Modifier.size(20.dp), tint = Bridge.brand) }, stringResource(R.string.auto_name), stringResource(R.string.auto_tile, usable.size), { pick(AUTO) }, false, Modifier.fillMaxWidth())
                     }
@@ -299,105 +250,46 @@ fun ServersPage(model: AppModel, onAdd: () -> Unit, onPublic: () -> Unit, onPick
         }
     }
 
-    WaySheet(model, pick) { pick = it }
     if (throughOpen) {
         ModalBottomSheet(onDismissRequest = { throughOpen = false }, containerColor = Bridge.popover) {
             ThroughSheet(model) { throughOpen = false }
         }
     }
+    ConfigsSheets(model, sheet) { sheet = it }
+}
+
+/** Where a config comes from, as its row and sheet say it. */
+internal fun sourceOf(context: Context, model: AppModel, s: Server): String =
+    model.subscriptions.firstOrNull { it.id == s.subscription }?.let { if (it.public) context.getString(R.string.public_short) else it.name } ?: context.getString(R.string.manual_short)
+
+/** The sheets behind a config's or a source's "more", and a config's QR code. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ConfigsSheets(model: AppModel, sheet: Sheet?, onSheet: (Sheet?) -> Unit) {
+    val context = LocalContext.current
+    var qr by remember { mutableStateOf<Server?>(null) }
     qr?.let { server -> QrDialog(server.link, server.name) { qr = null } }
-    if (signingIn) {
-        // While a sign-in is going, a swipe or a tap outside doesn't hide the sheet (only Cancel or back
-        // does); if it goes anyway, FoxSignInSheet cancels the sign-in as it leaves.
-        var foxBusy by remember { mutableStateOf(false) }
-        // Opened all the way, so the buttons show above the keyboard at once.
-        val foxSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden || !foxBusy })
-        ModalBottomSheet(onDismissRequest = { signingIn = false }, sheetState = foxSheet, containerColor = Bridge.popover) {
-            FoxSignInSheet(model, onBusy = { foxBusy = it }) { signingIn = false }
+    when (sheet) {
+        is Sheet.Config -> ModalBottomSheet(onDismissRequest = { onSheet(null) }, containerColor = Bridge.popover) {
+            ConfigSheet(model, sheet.server, sourceOf(context, model, sheet.server), onQr = {
+                onSheet(null)
+                qr = sheet.server
+            }, onDone = { onSheet(null) })
         }
-    }
-    when (val open = sheet) {
-        is Sheet.Config -> ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = Bridge.popover) {
-            ConfigSheet(model, open.server, sourceName(open.server), onQr = {
-                sheet = null
-                qr = open.server
-            }, onDone = { sheet = null })
-        }
-        is Sheet.Source -> ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = Bridge.popover) {
-            SourceSheet(model, open.subscription, open.servers) { sheet = null }
+        is Sheet.Source -> ModalBottomSheet(onDismissRequest = { onSheet(null) }, containerColor = Bridge.popover) {
+            SourceSheet(model, sheet.subscription, sheet.servers) { onSheet(null) }
         }
         null -> Unit
     }
 }
 
 /** Measured ones first, quickest on top; then those not measured; then those that didn't answer. */
-private fun fastestFirst(servers: List<Server>): List<Server> = servers.sortedBy { s ->
+internal fun fastestFirst(servers: List<Server>): List<Server> = servers.sortedBy { s ->
     val delay = s.delay
     when {
         delay == null -> Int.MAX_VALUE - 1
         delay <= 0 -> Int.MAX_VALUE
         else -> delay
-    }
-}
-
-/** "Free ways", and a key that folds them away or shows them again. */
-@Composable
-private fun WaysHeader(model: AppModel, onClick: () -> Unit) {
-    val folded = model.waysFolded
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(ItemShape).clickable(onClick = onClick).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.free_ways), style = MaterialTheme.typography.labelLarge, color = Bridge.mutedForeground)
-        val inUse = when {
-            !folded || !model.waySelected -> ""
-            model.warpSelected -> stringResource(R.string.warp_name)
-            model.foxSelected -> stringResource(R.string.fox_name)
-            else -> wayTitle(model)
-        }
-        Text(if (inUse.isEmpty()) "" else "  ·  $inUse", style = MaterialTheme.typography.labelLarge, color = Bridge.brand, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(stringResource(if (folded) R.string.ways_show else R.string.ways_hide), style = MaterialTheme.typography.labelMedium, color = Bridge.brand)
-        Spacer(Modifier.width(4.dp))
-        Icon(Icons.ChevronDown, null, Modifier.size(16.dp).rotate(if (folded) 0f else 180f), tint = Bridge.brand)
-    }
-}
-
-/**
- * The free ways as tiles, two to a row: Free WARP, Firefox VPN, Auto (Bridge picks), each network, the
- * advanced connection and the full test. Each opens its box under the tiles.
- */
-@Composable
-private fun FreeGrid(model: AppModel, kinds: List<WayKind>, open: String?, onTap: (String) -> Unit) {
-    val tiles = buildList<@Composable (Modifier) -> Unit> {
-        if (model.warpAvailable) add { m ->
-            val on = model.warpSelected
-            SmartTile(on, { WarpMark(warpShownCode(model), if (on) TileOn.compositeOver(Bridge.card) else Bridge.card) }, stringResource(R.string.warp_name), warpLocationName(model.warpLocation), { onTap("warp") }, open == "warp", m)
-        }
-        if (model.foxAvailable) add { m ->
-            SmartTile(model.foxSelected, { FoxMark() }, stringResource(R.string.fox_name), foxLine(model), { onTap("fox") }, open == "fox", m)
-        }
-        if (kinds.isNotEmpty()) add { m ->
-            SmartTile(model.selected == Ways.AUTO_FREE, { Icon(Icons.Sparkles, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.auto_free_name), autoFreeLine(model), { onTap("auto") }, open == "auto", m)
-        }
-        for (kind in kinds) add { m ->
-            SmartTile(model.selected == Ways.idOf(kind), { WayMark(kind, 24.dp) }, kind.label, wayTileLine(model, kind), { onTap(kind.id) }, open == kind.id, m)
-        }
-        if (kinds.isNotEmpty()) {
-            add { m ->
-                SmartTile(model.selected == Ways.CHAIN, { Icon(Icons.Waypoints, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.chain_title), chainName(model.chain), { onTap("chain") }, open == "chain", m)
-            }
-            add { m ->
-                SmartTile(false, { Icon(Icons.Gauge, null, Modifier.size(22.dp), tint = Bridge.brand) }, stringResource(R.string.test_title), testLine(model), { onTap("test") }, open == "test", m)
-            }
-        }
-    }
-    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (row in tiles.chunked(2)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { it(Modifier.weight(1f)) }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
     }
 }
 
@@ -410,27 +302,34 @@ private fun throughChoices(model: AppModel): List<String?> = buildList {
     for (kind in Ways.FREE) if (kind in model.ways && usable(model, kind)) add(Ways.idOf(kind))
 }
 
+/** A relay's mark: straight, Auto, a free way, or one of the user's configs (its flag). */
 @Composable
-private fun throughMark(id: String?) {
+private fun throughMark(id: String?, model: AppModel? = null) {
     val kind = id?.let { Ways.kindOf(it) }
+    val server = id?.let { i -> model?.servers?.firstOrNull { it.id == i } }
     when {
         id == null -> DirectionalIcon(Icons.ArrowRight, null, Modifier.size(18.dp))
+        server != null -> server.country?.let { RoundFlag(it, 20.dp) } ?: Icon(Icons.Server, null, Modifier.size(18.dp), tint = Bridge.brand)
         kind != null -> WayMark(kind, 20.dp)
         else -> Icon(Icons.Sparkles, null, Modifier.size(18.dp), tint = Bridge.brand)
     }
 }
 
 @Composable
-private fun throughName(id: String?): String = when {
-    id == null -> stringResource(R.string.through_none)
-    id == Ways.AUTO_FREE -> stringResource(R.string.auto_free_name)
-    else -> Ways.kindOf(id)?.label.orEmpty()
+private fun throughName(id: String?, model: AppModel? = null): String {
+    val server = id?.let { i -> model?.servers?.firstOrNull { it.id == i } }
+    return when {
+        id == null -> stringResource(R.string.through_none)
+        server != null -> displayName(server)
+        id == Ways.AUTO_FREE -> stringResource(R.string.auto_free_name)
+        else -> Ways.kindOf(id)?.label.orEmpty()
+    }
 }
 
 /** What the user's own configs go through: straight, or inside one of the free ways (the config's server then sees that way's address). */
 @Composable
 private fun ThroughRow(model: AppModel, onClick: () -> Unit) {
-    ChoiceRow(stringResource(R.string.through_label), { throughMark(model.through) }, throughName(model.through), onClick)
+    ChoiceRow(stringResource(R.string.through_label), { throughMark(model.through) }, if (model.through == null) stringResource(R.string.through_straight) else throughName(model.through), onClick)
 }
 
 @Composable
@@ -456,9 +355,72 @@ private fun ThroughSheet(model: AppModel, onDone: () -> Unit) {
     }
 }
 
+/** What this config really goes through: its own relay, or what all configs go through (null is straight). */
+private fun relayOf(model: AppModel, server: Server): String? = when (val own = model.serverRelays[server.id]) {
+    null -> model.through
+    Store.STRAIGHT -> null
+    else -> own.takeIf { o -> o == Ways.AUTO_FREE || Ways.kindOf(o) != null || model.servers.any { it.id == o && it.id != server.id } } ?: model.through
+}
+
+/** One config's own relay: like the others, straight, a free way, or another of the user's configs. */
+@Composable
+private fun ConfigRelaySheet(model: AppModel, server: Server, onDone: () -> Unit) {
+    val own = model.serverRelays[server.id]
+    val others = model.servers.filter { it.id != server.id && OwnRelay.usable(it) }
+    @Composable
+    fun row(choice: String?, mark: @Composable () -> Unit, title: String, line: String?) {
+        val on = own == choice
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(ItemShape).background(if (on) TileOn else Color.Transparent).clickable {
+                model.changeServerRelay(server.id, choice)
+                onDone()
+            }.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { mark() }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = if (on) Bridge.brand else Bridge.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!line.isNullOrEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = Bridge.brand)
+        }
+    }
+    LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        item {
+            Text(stringResource(R.string.way_relay), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 4.dp))
+            Text(stringResource(R.string.config_relay_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        item {
+            val now = if (model.through == null) stringResource(R.string.through_straight) else throughName(model.through)
+            row(null, { throughMark(model.through) }, stringResource(R.string.config_relay_default), stringResource(R.string.config_relay_default_line, now))
+        }
+        item { row(Store.STRAIGHT, { throughMark(null) }, stringResource(R.string.through_straight), null) }
+        items(throughChoices(model).filterNotNull()) { id ->
+            row(id, { throughMark(id) }, throughName(id), if (id == Ways.AUTO_FREE) stringResource(R.string.way_relay_auto_hint) else null)
+        }
+        if (others.isNotEmpty()) item {
+            Text(stringResource(R.string.way_relay_yours), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 10.dp, top = 12.dp, bottom = 4.dp))
+        }
+        items(others, key = { it.id }) { s ->
+            row(s.id, { throughMark(s.id, model) }, displayName(s), stringResource(R.string.config_relay_yours))
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** A config's path: you, its relay when it has one, and its server. */
+@Composable
+private fun configPathNodes(model: AppModel, server: Server): List<PathNode> = buildList {
+    add(youNode(model))
+    val relay = relayOf(model, server)
+    if (relay != null) add(PathNode(stringResource(R.string.way_relay), throughName(relay, model), true) { throughMark(relay, model) })
+    add(PathNode(stringResource(R.string.path_your_server), displayName(server), true) { server.country?.let { RoundFlag(it, 20.dp) } ?: Icon(Icons.Server, null, Modifier.size(16.dp), tint = Bridge.brand) })
+}
+
 /** A tile; an open one points down at its box. */
 @Composable
-private fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, open: Boolean, modifier: Modifier) {
+internal fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, line: String, onClick: () -> Unit, open: Boolean, modifier: Modifier) {
     val notch = Bridge.brand.copy(alpha = 0.55f)
     Row(
         modifier
@@ -521,15 +483,11 @@ private fun SmartTile(on: Boolean, lead: @Composable () -> Unit, title: String, 
  * Iran and Psiphon's countries (two to a row where they fit), and what the chosen one means.
  */
 @Composable
-private fun WarpLocations(model: AppModel) {
+internal fun WarpLocations(model: AppModel) {
     // Only the server in use shows its location as picked: WARP and Firefox VPN never look picked together.
     val chosen = model.warpLocation.takeIf { model.warpSelected }
     val ping = model.health.delay.takeIf { model.throughWarp && it > 0 }
-    Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
-            .clip(CardShape).background(Bridge.card).border(1.dp, Bridge.brand.copy(alpha = 0.35f), CardShape)
-            .padding(12.dp),
-    ) {
+    Column(Modifier.boxCard(12.dp)) {
         Text(stringResource(R.string.warp_location), style = MaterialTheme.typography.labelMedium, color = Bridge.mutedForeground, modifier = Modifier.padding(start = 2.dp, bottom = 8.dp))
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LocationOption(chosen == Warp.FASTEST, FASTEST_MARK, stringResource(R.string.warp_fastest), stringResource(R.string.warp_fastest_note), Modifier.weight(1f), ping) { model.changeWarpLocation(Warp.FASTEST) }
@@ -637,7 +595,7 @@ private fun CountryChip(on: Boolean, code: String, note: String, warpOnly: Boole
 
 /** The tab's own source: how much is left, how it is doing, and what can be done with it. */
 @Composable
-private fun SourcePanel(model: AppModel, subscription: Subscription?, servers: List<Server>, onMore: () -> Unit) {
+internal fun SourcePanel(model: AppModel, subscription: Subscription?, servers: List<Server>, onMore: () -> Unit) {
     val context = LocalContext.current
     val usage = subscription?.usage
     BridgeCard(modifier = Modifier.padding(top = 2.dp), padding = PaddingValues(14.dp)) {
@@ -696,7 +654,7 @@ private fun SourcePanel(model: AppModel, subscription: Subscription?, servers: L
 private val BigNumber @Composable get() = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
 
 @Composable
-private fun ServerRow(model: AppModel, server: Server, source: String?, onPick: () -> Unit, onMore: () -> Unit) {
+internal fun ServerRow(model: AppModel, server: Server, source: String?, onPick: () -> Unit, onMore: () -> Unit) {
     val p = model.parse(server).getOrNull()
     val on = server.id == model.selected
     val dead = (server.delay ?: 1) <= 0
@@ -731,7 +689,7 @@ private fun ServerRow(model: AppModel, server: Server, source: String?, onPick: 
 }
 
 @Composable
-private fun LoadingRow() {
+internal fun LoadingRow() {
     Box(Modifier.fillMaxWidth().padding(vertical = 1.dp).height(60.dp).clip(ItemShape).background(shimmer(Bridge.card, Bridge.muted)))
 }
 
@@ -797,6 +755,7 @@ private fun Fact(label: String, value: String, modifier: Modifier = Modifier, mo
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConfigSheet(model: AppModel, server: Server, source: String, onQr: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
@@ -814,6 +773,28 @@ private fun ConfigSheet(model: AppModel, server: Server, source: String, onQr: (
                 Fact(stringResource(R.string.source), source, Modifier.weight(1f))
             }
             if (p != null) Fact(stringResource(R.string.address), "⁦${p.host}:${p.port}⁩", mono = true)
+        }
+        // "Advanced": this config's own relay, and its path drawn.
+        var advanced by rememberSaveable(server.id) { mutableStateOf(false) }
+        var relaySheet by remember { mutableStateOf(false) }
+        Spacer(Modifier.height(4.dp))
+        FoldKey(stringResource(R.string.advanced), advanced) { advanced = !advanced }
+        if (advanced) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val own = model.serverRelays[server.id]
+                val value = when (own) {
+                    null -> stringResource(R.string.config_relay_default)
+                    Store.STRAIGHT -> stringResource(R.string.through_straight)
+                    else -> throughName(relayOf(model, server), model)
+                }
+                ChoiceRow(stringResource(R.string.way_relay), { throughMark(relayOf(model, server), model) }, value) { relaySheet = true }
+                PathDiagram(configPathNodes(model, server))
+            }
+        }
+        if (relaySheet) {
+            ModalBottomSheet(onDismissRequest = { relaySheet = false }, containerColor = Bridge.popover) {
+                ConfigRelaySheet(model, server) { relaySheet = false }
+            }
         }
         Spacer(Modifier.height(8.dp))
         SheetRow(Icons.QrCode, stringResource(R.string.server_qr), onClick = onQr)
