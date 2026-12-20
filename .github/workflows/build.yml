@@ -6,6 +6,11 @@ on:
     branches: [main, 'test-*']
   workflow_dispatch:
 
+# Files pass between the jobs through the cache, which has room of its own, and the finished APKs
+# come out as a draft release: private repositories have little room for workflow artifacts.
+permissions:
+  contents: write
+
 env:
   SING_BOX_VERSION: 1.14.4
   # The test server's user; the emulator test connects with it.
@@ -65,12 +70,10 @@ jobs:
             ./experimental/libbox
           mv libbox.aar ../libbox.aar
       - name: Keep the library for the next job
-        uses: actions/upload-artifact@v4
+        uses: actions/cache/save@v4
         with:
-          name: libbox
           path: libbox.aar
-          compression-level: 0
-          retention-days: 2
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-libbox
 
   lantern:
     name: Lantern's core
@@ -104,12 +107,10 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: bash .github/get-lantern.sh
       - name: Keep it for the next job
-        uses: actions/upload-artifact@v4
+        uses: actions/cache/save@v4
         with:
-          name: lantern
           path: lantern-out
-          compression-level: 0
-          retention-days: 2
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-lantern
 
   apk:
     name: Test and build the APKs
@@ -118,10 +119,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Get the sing-box library
-        uses: actions/download-artifact@v5
+        uses: actions/cache/restore@v4
         with:
-          name: libbox
-          path: app/libs
+          path: libbox.aar
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-libbox
+          fail-on-cache-miss: true
+      - name: Put the library in place
+        run: mkdir -p app/libs && mv libbox.aar app/libs/
       - name: Get the Iranian site and address lists
         run: |
           mkdir -p app/src/main/assets/rules app/build/rules
@@ -144,10 +148,11 @@ jobs:
       - name: Build the free-network client and the relay, and get Tor, checked against known hashes
         run: bash .github/get-free.sh
       - name: Get Lantern's core
-        uses: actions/download-artifact@v5
+        uses: actions/cache/restore@v4
         with:
-          name: lantern
           path: lantern-out
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-lantern
+          fail-on-cache-miss: true
       - name: Put Lantern's core with the other programs
         run: |
           for abi in arm64-v8a armeabi-v7a x86_64; do install -m 755 "lantern-out/$abi/liblantern.so" "app/src/main/jniLibs/$abi/liblantern.so"; done
@@ -190,22 +195,20 @@ jobs:
         run: gradle --no-daemon :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Show the APK sizes
         run: find app/build/outputs/apk -name '*.apk' -exec ls -l {} +
-      - name: Upload the release APKs (unsigned)
-        uses: actions/upload-artifact@v4
+      - name: The release APKs (unsigned), as a draft release to be signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "ci-${{ github.run_id }}" --draft --target "${{ github.sha }}" --title "CI ${{ github.run_id }} (unsigned)" --notes "Unsigned build, deleted once signed." app/build/outputs/apk/release/*.apk
+      - name: Gather the test APKs
+        run: |
+          mkdir -p apks/debug apks/androidTest/debug
+          cp app/build/outputs/apk/debug/*.apk apks/debug/
+          cp app/build/outputs/apk/androidTest/debug/*.apk apks/androidTest/debug/
+      - name: Keep the test APKs for the emulator
+        uses: actions/cache/save@v4
         with:
-          name: Bridge-android-release-unsigned
-          path: app/build/outputs/apk/release/*.apk
-          compression-level: 0
-          retention-days: 3
-      - name: Upload the test APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/androidTest/debug/*.apk
-          compression-level: 0
-          retention-days: 1
+          path: apks
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-apks
       - name: Show the test report if something failed
         if: failure()
         run: find app/build/test-results -name '*.xml' -exec grep -l '<failure' {} + | xargs -r cat
@@ -217,10 +220,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Get the test APKs
-        uses: actions/download-artifact@v5
+        uses: actions/cache/restore@v4
         with:
-          name: test-apks
           path: apks
+          key: run-${{ github.run_id }}-${{ github.run_attempt }}-apks
+          fail-on-cache-miss: true
       - name: Let the emulator use hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -291,6 +295,7 @@ jobs:
           grep -qE "accepted .*(example\.com|:443)" xray-server.log
       - name: Keep the logs
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: emulator-logs
@@ -304,6 +309,7 @@ jobs:
           retention-days: 3
       - name: Keep the screenshots of every page
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
