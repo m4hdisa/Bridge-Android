@@ -152,7 +152,7 @@ object Proton {
 
     fun start(context: Context, args: List<String>, data: File = dir(context)): Process {
         val builder = ProcessBuilder(listOf(exe(context).path) + args + listOf("--data", data.path) + dns(context)).directory(data).redirectErrorStream(true)
-        builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        CaCerts.apply(context, builder.environment())
         builder.environment()["HOME"] = dir(context).path
         builder.environment()["TMPDIR"] = context.cacheDir.path
         return builder.start()

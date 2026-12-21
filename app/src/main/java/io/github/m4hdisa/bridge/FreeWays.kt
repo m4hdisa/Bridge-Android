@@ -92,7 +92,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
         dir.mkdirs()
         val builder = ProcessBuilder(args).directory(dir).redirectErrorStream(true)
         // Go looks for certificates in Linux folders; Android keeps them here.
-        builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        CaCerts.apply(context, builder.environment())
         builder.environment()["HOME"] = dir.path
         builder.environment()["TMPDIR"] = context.cacheDir.path
         builder.environment().putAll(env)

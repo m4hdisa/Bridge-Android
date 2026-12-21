@@ -33,7 +33,7 @@ class XrayProcess(private val context: Context, name: String = "xray") {
             .directory(context.filesDir)
             .redirectErrorStream(true)
         // Go looks for certificates in Linux folders; Android keeps them here.
-        builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        CaCerts.apply(context, builder.environment())
         builder.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.path
         val started = builder.start()
         process = started

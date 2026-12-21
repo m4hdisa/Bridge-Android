@@ -961,7 +961,7 @@ class WarpRunner(private val context: Context, private val log: File) {
     /** Starts Aether with its output in the log, unless `quiet`; `onLine` sees each message. */
     private fun launch(args: List<String>, tag: String, quiet: Boolean = false, onLine: (Process, String) -> Unit = { _, _ -> }): Process {
         val builder = ProcessBuilder(listOf(aether.path) + network.args(args)).directory(dir).redirectErrorStream(true)
-        builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        CaCerts.apply(context, builder.environment())
         // No new Aether after a cancel, even one that was starting just as it came.
         checkCancelled()
         val process = builder.start()

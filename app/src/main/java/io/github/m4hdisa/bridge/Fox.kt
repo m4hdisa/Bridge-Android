@@ -254,7 +254,8 @@ class FoxCore private constructor(private val context: Context) {
         token = ""
         if (log.length() > MAX_LOG) log.delete()
         val builder = ProcessBuilder(exe.path, "-app", "-data-dir", dir.path).directory(dir).redirectErrorStream(true)
-        builder.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        CaCerts.apply(context, builder.environment())
+        note("certificates: ${builder.environment()["SSL_CERT_FILE"] ?: "none written"}; folders ${builder.environment()["SSL_CERT_DIR"]}")
         builder.environment()["HOME"] = dir.path
         val p = builder.start()
         process = p
