@@ -61,11 +61,11 @@ object Proton {
      * already open (say, for a sign-in or another try at connecting) is shared, and each way is tried
      * at most once per call.
      */
-    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null): Opened? = synchronized(routeLock) {
-        val open = shared?.takeIf { it.alive }
+    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null, skip: Set<String> = emptySet()): Opened? = synchronized(routeLock) {
+        val open = shared?.takeIf { it.alive && skip.isEmpty() }
         if (open == null) shared?.stop()
         shared = open
-        val route = open ?: openRoute(context, halt, onVia)?.also { shared = it; users = 0 }
+        val route = open ?: openRoute(context, halt, onVia, skip)?.also { shared = it; users = 0 }
         if (route == null) return@synchronized null
         if (open != null) note(context, "Proton VPN: reaching its API through the way already open for it")
         users++
@@ -86,11 +86,11 @@ object Proton {
     private var shared: Opened? = null
     private var users = 0
 
-    private fun openRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?): Opened? {
+    private fun openRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?, skip: Set<String> = emptySet()): Opened? {
         note(context, "Proton VPN: its site is filtered here, so Bridge reaches it through another of its ways")
         val log = log(context)
         fun works(o: Opened) = Net.pingThroughSocks(o.port, 12_000)
-        for (server in Store(context).servers.filter { OwnRelay.usable(it) }.take(2)) {
+        for (server in Store(context).servers.filter { OwnRelay.usable(it) && it.name !in skip }.take(2)) {
             if (halt()) return null
             onVia?.invoke(server.name)
             val o = runCatching { OwnRelay.open(context, server, log) }.getOrNull() ?: continue
@@ -106,6 +106,7 @@ object Proton {
         )
         for ((kind, open) in tries) {
             if (halt()) return null
+            if (kind.label in skip) continue
             if (!FreeWays.isInstalled(context, kind)) continue
             note(context, "Proton VPN: trying to reach its API through ${kind.label}")
             onVia?.invoke(kind.label)
@@ -170,12 +171,26 @@ object Proton {
                 try {
                     // Proton's site is filtered in Iran: it is reached through another of Bridge's ways
                     // first, and straight only when none of them opens.
-                    onStep(Step.Routing(), null)
-                    route = apiRoute(context, { cancelled }) { via -> if (!cancelled) onStep(Step.Routing(via), null) }
-                    if (!cancelled) {
+                    // Proton's "too many tries" (2028) is often about the address: once, it is asked again through another way.
+                    val skip = mutableSetOf<String>()
+                    var round = 0
+                    while (true) {
+                        var via: String? = null
+                        onStep(Step.Routing(), null)
+                        route = apiRoute(context, { cancelled }, { v -> via = v; if (!cancelled) onStep(Step.Routing(v), null) }, skip)
+                        if (cancelled) break
                         onStep(Step.Working, null)
                         val failed = attempt(user, password)
+                        val used = via
+                        if (failed != null && !cancelled && failed.code == 2028 && used != null && round < 1) {
+                            note(context, "Proton VPN sign-in: too many tries through $used; trying another way")
+                            skip += used
+                            round++
+                            synchronized(this) { route.also { route = null } }?.stop()
+                            continue
+                        }
                         if (failed != null && !cancelled) onStep(failed, null)
+                        break
                     }
                 } catch (e: Throwable) {
                     if (!cancelled) onStep(Step.Failed(e.message ?: e.javaClass.simpleName), null)
