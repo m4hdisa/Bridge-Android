@@ -211,6 +211,39 @@ class FoxCore private constructor(private val context: Context) {
         true
     }.getOrDefault(false)
 
+    @Volatile private var logAfter = 0L
+    @Volatile private var logReader: Thread? = null
+
+    /**
+     * With "-app" the core writes its log only to its own API (GET /api/logs), not to its output: Bridge reads
+     * it every 2 s while the core runs and puts each line in fox.log, which the Logs page shows.
+     */
+    private fun readCoreLog(p: Process) {
+        if (logReader?.isAlive == true) return
+        logReader = Thread {
+            while (runCatching { p.exitValue() }.isFailure) {
+                runCatching {
+                    val o = JSONObject(call("GET", "/api/logs?after=$logAfter", timeoutMs = 5_000))
+                    val entries = o.optJSONArray("entries") ?: JSONArray()
+                    for (i in 0 until entries.length()) {
+                        val e = entries.optJSONObject(i) ?: continue
+                        val id = e.optLong("id")
+                        if (id <= logAfter) continue
+                        logAfter = id
+                        val level = e.optString("level").uppercase().ifEmpty { "INFO" }
+                        note("core $level ${e.optString("message")}")
+                    }
+                }.onFailure {
+                    note("could not read the core's log: ${it.message}")
+                    runCatching { Thread.sleep(8_000) }
+                }
+                runCatching { Thread.sleep(2_000) }
+            }
+            val code = runCatching { p.exitValue() }.getOrNull()
+            note("the core stopped (exit code $code)")
+        }.apply { isDaemon = true; name = "fox-log" }.also { it.start() }
+    }
+
     private fun start(again: Boolean = false) {
         if (!installed) throw FoxException(R.string.fox_missing, "This build has no Firefox VPN core")
         dir.mkdirs()
@@ -255,6 +288,9 @@ class FoxCore private constructor(private val context: Context) {
                         runCatching { p.waitFor() }
                         return start(again = true)
                     }
+                    logAfter = 0
+                    note("core started (local API port $panelPort)")
+                    readCoreLog(p)
                     return
                 }
             }
@@ -289,15 +325,21 @@ class FoxCore private constructor(private val context: Context) {
     }
 
     private fun api(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000): String {
-        ensure()
-        return call(method, path, body, timeoutMs)
+        try {
+            ensure()
+            return call(method, path, body, timeoutMs)
+        } catch (e: Exception) {
+            // Every failed step is in the Logs page, not only on the error card.
+            note("$method $path failed: ${e.message ?: e.javaClass.simpleName}")
+            throw e
+        }
     }
 
     private fun json(text: String) = if (text.isBlank()) JSONObject() else JSONObject(text)
 
     fun accounts(): List<Fox.Account> = Fox.accounts(json(api("GET", "/api/accounts")))
 
-    fun locations(): List<Fox.Location> = runCatching { withSavedPings(Fox.locations(api("GET", "/api/locations"))) }.getOrDefault(emptyList())
+    fun locations(): List<Fox.Location> = runCatching { withSavedPings(Fox.locations(api("GET", "/api/locations"))) }.getOrElse { emptyList() }
 
     private val pingsFile get() = File(dir, PINGS_FILE)
 
@@ -321,8 +363,12 @@ class FoxCore private constructor(private val context: Context) {
      * core takes a pass of its own from the accounts. `fresh` measures the slow ones again too.
      */
     fun pingLocations(fresh: Boolean): List<Fox.Location> {
+        note("measuring the locations' pings")
         api("POST", "/api/locations/ping", JSONObject().put("fresh", fresh), 150_000)
-        return locations()
+        return locations().also { all ->
+            val pinged = all.filter { (it.pingMs ?: 0) > 0 }
+            note("pings: ${pinged.size} of ${all.size} locations answered" + pinged.take(6).joinToString("") { " ${it.code} ${it.pingMs} ms," }.trimEnd(','))
+        }
     }
 
     fun signIn(email: String, password: String): Fox.SignIn {
@@ -353,6 +399,7 @@ class FoxCore private constructor(private val context: Context) {
      * SOCKS port once a request gets through it.
      */
     fun connect(country: String, through: Int? = null, cancelled: () -> Boolean): Int {
+        note("connecting${if (country.isNotEmpty()) " in $country" else ""}${if (through != null) " through local SOCKS $through" else ""}")
         if (accounts().none { it.ready }) throw FoxException(R.string.fox_sign_in_first, "Sign in to Firefox VPN first")
         setThrough(through)
         api("POST", "/api/location", JSONObject().put("country", country))
@@ -364,6 +411,7 @@ class FoxCore private constructor(private val context: Context) {
             val failure = s.opt("connect_failure")
             if (failure != null && failure != JSONObject.NULL && failure.toString().isNotEmpty()) {
                 val why = (failure as? JSONObject)?.let { it.optString("message").ifEmpty { it.optString("code") } } ?: failure.toString()
+                note("could not connect: $why")
                 throw FoxException(R.string.fox_could_not_connect, "Firefox VPN could not connect: $why")
             }
             val port = Fox.portOf(s.optJSONObject("proxy")?.optString("listen"), 10810)
@@ -373,6 +421,7 @@ class FoxCore private constructor(private val context: Context) {
             }
             Thread.sleep(1_500)
         }
+        note("did not connect in ${CONNECT_MS / 1000} s: the core's proxy never let a test page through")
         throw FoxException(R.string.fox_could_not_connect, "Firefox VPN did not connect in time")
     }
 
