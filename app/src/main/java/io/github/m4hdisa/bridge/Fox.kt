@@ -1,6 +1,8 @@
 package io.github.m4hdisa.bridge
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -154,7 +156,7 @@ object Fox {
  * accounts and locations, the VPN service to connect. With "-app" the core lives as long as its
  * standard input stays open, so it ends with Bridge's process.
  */
-class FoxCore private constructor(context: Context) {
+class FoxCore private constructor(private val context: Context) {
     private val exe = File(context.applicationInfo.nativeLibraryDir, "libfox.so")
     private val dir = File(context.filesDir, "fox")
     private val log = File(context.filesDir, LOG_FILE)
@@ -172,9 +174,48 @@ class FoxCore private constructor(context: Context) {
         start()
     }
 
-    private fun start() {
+    /** The phone's own DNS servers, outside any VPN. */
+    private fun phoneDns(): List<String> = runCatching {
+        val c = context.getSystemService(ConnectivityManager::class.java)
+        fun real(n: android.net.Network) = c.getNetworkCapabilities(n)?.let { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) } == true
+        @Suppress("DEPRECATION")
+        val n = c.activeNetwork?.takeIf { real(it) } ?: c.allNetworks.firstOrNull { real(it) }
+        n?.let { c.getLinkProperties(it)?.dnsServers?.mapNotNull { a -> a.hostAddress?.substringBefore('%') } }.orEmpty()
+            .map { if (':' in it) "udp://[$it]" else "udp://$it" }
+    }.getOrDefault(emptyList())
+
+    /**
+     * The core looks names up over DNS over HTTPS (1.1.1.1, 8.8.8.8, 9.9.9.9), which some networks block,
+     * and then over "the system's" DNS, which a Linux program finds nowhere on Android (no /etc/resolv.conf):
+     * then nothing resolves, and nothing is said. The phone's own DNS servers go in its list too; the ones
+     * Bridge added last time are replaced. True when config.json changed.
+     */
+    private fun addPhoneDns(): Boolean = runCatching {
+        val file = File(dir, "config.json")
+        if (!file.exists()) return false
+        val mine = File(dir, "bridge-dns.txt")
+        val before = if (mine.exists()) mine.readLines().filter { it.isNotBlank() } else emptyList()
+        val now = phoneDns()
+        val o = JSONObject(file.readText())
+        val dns = o.optJSONObject("dns") ?: JSONObject().also { o.put("dns", it) }
+        val current = dns.optJSONArray("servers")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        val base = current.filter { it !in before }.ifEmpty { listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://9.9.9.9/dns-query") }
+        val want = base + now.filter { it !in base }
+        mine.writeText(now.joinToString("\n"))
+        if (want == current) return false
+        dns.put("servers", JSONArray(want))
+        dns.put("fallback_to_system", true)
+        file.writeText(o.toString(2))
+        val found = now.joinToString(", ").ifEmpty { "none found" }
+        note("Bridge gave Firefox VPN the phone's DNS servers too: $found")
+        true
+    }.getOrDefault(false)
+
+    private fun start(again: Boolean = false) {
         if (!installed) throw FoxException(R.string.fox_missing, "This build has no Firefox VPN core")
         dir.mkdirs()
+        val fresh = !File(dir, "config.json").exists()
+        addPhoneDns()
         val tokenFile = File(dir, "local-api.token")
         val before = if (tokenFile.exists()) tokenFile.lastModified() else 0L
         token = ""
@@ -206,7 +247,16 @@ class FoxCore private constructor(context: Context) {
             if (tokenFile.exists() && (tokenFile.lastModified() > before || code == 3)) {
                 token = tokenFile.readText().trim()
                 panelPort = runCatching { Fox.portOf(JSONObject(File(dir, "config.json").readText()).optJSONObject("dashboard")?.optString("listen"), 10820) }.getOrDefault(10820)
-                if (runCatching { call("GET", "/api/status") }.isSuccess) return
+                if (runCatching { call("GET", "/api/status") }.isSuccess) {
+                    // A first start writes config.json: the phone's DNS goes in, and the core starts again to read it.
+                    if (fresh && !again && addPhoneDns()) {
+                        runCatching { stdin?.close() }
+                        p.destroy()
+                        runCatching { p.waitFor() }
+                        return start(again = true)
+                    }
+                    return
+                }
             }
             Thread.sleep(300)
         }
