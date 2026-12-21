@@ -30,6 +30,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/netip"
 	"net/url"
 	"os"
@@ -103,13 +104,16 @@ func main() {
 			phoneDNS = append(phoneDNS, d)
 		}
 	}
-	c := &client{dir: *data, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: directDial, TLSHandshakeTimeout: 20 * time.Second}}}
+	// Proton's Session-Id cookie ties its check (captcha) to this program: without it each request is a new
+	// visitor, the answer to the check is refused, the check comes again, and then "too many tries".
+	jar, _ := cookiejar.New(nil)
+	c := &client{dir: *data, http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: directDial, TLSHandshakeTimeout: 20 * time.Second}}}
 	apiVia := *apiProxy
 	if apiVia == "" && cmd == "connect" {
 		apiVia = *relay
 	}
 	if apiVia != "" {
-		c.http = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(apiVia), TLSHandshakeTimeout: 30 * time.Second}}
+		c.http = &http.Client{Jar: jar, Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: socksDialer(apiVia), TLSHandshakeTimeout: 30 * time.Second}}
 	}
 	var err error
 	switch cmd {
