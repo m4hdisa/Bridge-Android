@@ -18,7 +18,7 @@ android {
         // libbox.aar is built for Android 7 and up.
         minSdk = 24
         targetSdk = 36
-        versionCode = 36
+        versionCode = 37
         versionName = "0.6.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

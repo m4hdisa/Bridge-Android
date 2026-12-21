@@ -291,6 +291,9 @@ class FoxCore private constructor(private val context: Context) {
                     logAfter = 0
                     note("core started (local API port $panelPort)")
                     readCoreLog(p)
+                    // A relay saved in its settings outlives Bridge (closed by the system, say): its port is gone
+                    // now, and every request of the core would be refused. A fresh core goes out on its own.
+                    runCatching { setThrough(null) }.onFailure { note("could not clear its old relay: ${it.message}") }
                     return
                 }
             }
@@ -401,6 +404,10 @@ class FoxCore private constructor(private val context: Context) {
     fun connect(country: String, through: Int? = null, cancelled: () -> Boolean): Int {
         note("connecting${if (country.isNotEmpty()) " in $country" else ""}${if (through != null) " through local SOCKS $through" else ""}")
         if (accounts().none { it.ready }) throw FoxException(R.string.fox_sign_in_first, "Sign in to Firefox VPN first")
+        if (through != null && !portOpen(through)) {
+            note("its relay (local SOCKS $through) is not open")
+            throw FoxException(R.string.fox_could_not_connect, "Firefox VPN's relay (local port $through) is not open")
+        }
         setThrough(through)
         api("POST", "/api/location", JSONObject().put("country", country))
         api("POST", "/api/power", JSONObject().put("on", true))
@@ -435,9 +442,12 @@ class FoxCore private constructor(private val context: Context) {
         }
         val address = port?.let { "127.0.0.1:$it" }.orEmpty()
         if (network.optBoolean("upstream_proxy_enabled") == (port != null) && (port == null || network.optString("upstream_proxy") == address)) return
+        note(if (port != null) "going out through local SOCKS $port" else "going out on its own (no relay; it was ${network.optString("upstream_proxy").ifEmpty { "none" }})")
         network.put("upstream_proxy_enabled", port != null).put("upstream_proxy", address)
         api("PUT", "/api/settings", JSONObject().put("config", config))
     }
+
+    private fun portOpen(port: Int): Boolean = runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1_500) }; true }.getOrDefault(false)
 
     /** Turns the proxy off; the core keeps running for the Servers page. */
     fun disconnect() {
