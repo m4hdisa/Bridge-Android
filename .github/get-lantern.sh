@@ -22,7 +22,11 @@ node native/lantern/radiance/apply.mjs "$work/radiance"
 while read -r abi arch clang; do
   mkdir -p "$out/$abi"
   (cd "$work/radiance" && CGO_ENABLED=1 GOOS=android GOARCH=$arch GOARM=7 CC="$bin/$clang" CXX="$bin/$clang++" \
-    go build -tags "$tags" -trimpath -buildvcs=false -ldflags "-checklinkname=0 -s -w -buildid=" -o "$out/$abi/liblantern.so" ./cmd/bridge-lantern)
+    go build -tags "$tags" -trimpath -buildvcs=false -ldflags "-checklinkname=0 -s -w -buildid= -extldflags=-static-libstdc++" -o "$out/$abi/liblantern.so" ./cmd/bridge-lantern)
+  # The C++ part is linked in: an app's own program finds no libc++_shared.so on many phones ("CANNOT LINK EXECUTABLE").
+  needs=$("$bin/llvm-readelf" -d "$out/$abi/liblantern.so" | grep NEEDED || true)
+  echo "$abi needs: $needs"
+  if echo "$needs" | grep -q "c++_shared"; then echo "liblantern.so for $abi still needs libc++_shared.so" >&2; exit 1; fi
 done <<LIST
 arm64-v8a arm64 aarch64-linux-android24-clang
 armeabi-v7a arm armv7a-linux-androideabi24-clang
