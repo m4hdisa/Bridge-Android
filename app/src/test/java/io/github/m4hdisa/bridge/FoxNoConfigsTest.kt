@@ -3,6 +3,10 @@ package io.github.m4hdisa.bridge
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -70,7 +74,9 @@ class FoxNoConfigsTest {
             compose.onAllNodesWithText(context.getString(R.string.warp_name)).onFirst().performClick()
             idle()
             assertEquals(Warp.ID, model.selected)
-            compose.onAllNodesWithText(context.getString(R.string.fox_name)).onFirst().performClick()
+            // A tap puts it in use; its ⋯ opens the settings with the locations.
+            val fox = hasText(context.getString(R.string.fox_name))
+            compose.onAllNodes(hasContentDescription(context.getString(R.string.more)) and hasAnySibling(fox or hasAnyDescendant(fox)), useUnmergedTree = true).onFirst().performClick()
             idle()
             shot("fox-again")
             compose.onAllNodesWithText("Amsterdam", substring = true).onFirst().performScrollTo().performClick()
