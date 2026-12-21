@@ -275,6 +275,15 @@ func (c *client) login() error {
 	if err := c.tryLogin(user, []byte(password)); err != nil {
 		return err
 	}
+	// Proton may let the sign-in through and hold the session until a person is seen: its check then
+	// comes on the next request, and the same request goes again after it.
+	if err := withCheck(func(hv map[string]string) error { return c.call("GET", "/vpn/v2", nil, nil, hv) }); err != nil {
+		var e *apiError
+		var ce *codedError
+		if (errors.As(err, &e) && e.Code == 9001) || (errors.As(err, &ce) && ce.Code == 12087) || err.Error() == "Proton's check wasn't finished" {
+			return err
+		}
+	}
 	c.s.User = user
 	if err := c.save(); err != nil {
 		return err
@@ -286,36 +295,49 @@ func (c *client) login() error {
 	return nil
 }
 
-// withCheck sends one request. When Proton wants to see a person (9001), Bridge shows its check and
-// sends the very same request again with the answer, as Proton's own apps do: its token is single-use
-// and belongs to that request. Starting the sign-in over instead counts as another try, and after a
-// check Proton then said "too many tries" (2028).
+// withCheck sends one request. When Proton wants to see a person (9001), Bridge shows its check page,
+// then sends the very same request again. As in Proton's own Linux app, the page is opened as a full
+// page, not embedded: solving it there records the answer on Proton's own token, and the request goes
+// back with that token. (The token an embedded page hands over was refused, the check came again, and
+// then Proton said "too many tries".)
 func withCheck(send func(hv map[string]string) error) error {
 	var hv map[string]string
 	for tries := 0; ; tries++ {
 		err := send(hv)
 		var e *apiError
-		if !errors.As(err, &e) || e.Code != 9001 {
+		if !errors.As(err, &e) || (e.Code != 9001 && e.Code != 12087) {
 			return err
 		}
-		if tries >= 3 {
-			return &codedError{12087, "Proton kept asking for its check"}
+		if e.Code == 12087 || tries >= 2 {
+			return &codedError{12087, "Proton didn't accept its check; wait a few minutes and sign in again"}
 		}
 		var d struct {
 			HumanVerificationToken   string
 			HumanVerificationMethods []string
+			WebUrl                   string
 		}
 		_ = json.Unmarshal(e.Details, &d)
-		methods := "captcha"
-		if len(d.HumanVerificationMethods) > 0 {
-			methods = strings.Join(d.HumanVerificationMethods, ",")
+		if d.HumanVerificationToken == "" {
+			return err
 		}
-		say("CHECK https://verify.proton.me/?methods=%s&token=%s", url.QueryEscape(methods), url.QueryEscape(d.HumanVerificationToken))
+		page := d.WebUrl
+		if u, perr := url.Parse(page); perr != nil || u.Scheme != "https" || u.Host != "verify.proton.me" {
+			methods := "captcha"
+			if len(d.HumanVerificationMethods) > 0 {
+				methods = strings.Join(d.HumanVerificationMethods, ",")
+			}
+			page = fmt.Sprintf("https://verify.proton.me/?methods=%s&token=%s", url.QueryEscape(methods), url.QueryEscape(d.HumanVerificationToken))
+		}
+		say("CHECK %s", page)
 		answer := strings.Fields(readLine(stdin))
 		if len(answer) < 2 {
 			return errors.New("Proton's check wasn't finished")
 		}
-		hv = map[string]string{"x-pm-human-verification-token": answer[0], "x-pm-human-verification-token-type": answer[1]}
+		kind := answer[1]
+		if kind != "captcha" && !strings.HasPrefix(kind, "ownership-") {
+			kind = "captcha"
+		}
+		hv = map[string]string{"x-pm-human-verification-token": d.HumanVerificationToken, "x-pm-human-verification-token-type": kind}
 	}
 }
 

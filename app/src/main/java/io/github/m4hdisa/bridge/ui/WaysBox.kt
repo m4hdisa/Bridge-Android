@@ -418,8 +418,9 @@ private fun ProtonCheck(url: String, proxyPort: Int?, onDone: (String, String) -
                             "AndroidInterface",
                         )
                         webViewClient = WebViewClient()
-                        // embed: the page made for an app's window; theme 1 is dark, like Bridge.
-                        val page = url + (if ('?' in url) "&" else "?") + "embed=true&theme=1&vpn=true"
+                        // Not embedded, as in Proton's own Linux app: solved as a full page, the check records its
+                        // answer on Proton's token, which the program then sends back. theme 1 is dark, like Bridge.
+                        val page = url + (if ('?' in url) "&" else "?") + "theme=1&vpn=true"
                         if (proxied) {
                             // Loaded only once the override is in place, so nothing goes out straight.
                             ProxyController.getInstance().setProxyOverride(
