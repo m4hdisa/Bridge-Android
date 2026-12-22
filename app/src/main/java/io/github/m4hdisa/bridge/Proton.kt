@@ -39,6 +39,9 @@ object Proton {
         data class Failed(val why: String, val code: Int? = null) : Step
     }
 
+    /** Proton locked the account itself ("unusual activity"): another try from another address keeps the lock on. */
+    private val LOCKED = Regex("unusual activity|limited access", RegexOption.IGNORE_CASE)
+
     /** Bridge's own codes for [Step.Failed], next to Proton's (8002, 2028, ...). */
     const val UNREACHABLE = -1
     const val TIMED_OUT = -2
@@ -182,7 +185,7 @@ object Proton {
                         onStep(Step.Working, null)
                         val failed = attempt(user, password)
                         val used = via
-                        if (failed != null && !cancelled && failed.code == 2028 && used != null && round < 1) {
+                        if (failed != null && !cancelled && failed.code == 2028 && used != null && round < 1 && !LOCKED.containsMatchIn(failed.why)) {
                             note(context, "Proton VPN sign-in: too many tries through $used; trying another way")
                             skip += used
                             round++
