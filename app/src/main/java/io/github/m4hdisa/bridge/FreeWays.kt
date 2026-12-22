@@ -57,6 +57,17 @@ data class FreePlace(val code: String, val country: String?, val name: String)
  * None is made, sponsored or endorsed by the companies and the projects behind those networks.
  */
 class FreeWays(private val context: Context, private val note: (String) -> Unit) {
+    // Lantern repeats the same error every few seconds while its servers are out of reach; in the Logs page
+    // (its last 800 lines) that pushed out everything else. Each message goes in once, at most 15 a run.
+    private val lanternSeen = HashSet<String>()
+    private fun noteLantern(line: String) {
+        val key = line.replace(Regex("time=\"[^\"]*\""), "").replace(Regex("\\[(ipv4|ipv6|domain)]|\\d+(\\.\\d+)?(ms|s)\\b"), "").trim()
+        synchronized(lanternSeen) {
+            if (lanternSeen.size >= 15 || !lanternSeen.add(key)) return
+            if (lanternSeen.size == 15) return note("[lantern] ${line.take(300)} (more of Lantern's messages left out)")
+        }
+        note("[lantern] ${line.take(300)}")
+    }
     private val libs = File(context.applicationInfo.nativeLibraryDir)
     private val exe = File(libs, "libfree.so")
     private val torExe = File(libs, "libtor.so")
@@ -265,7 +276,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
     }.getOrDefault(emptyList())
 
     private fun findLanternPlaces(): List<FreePlace> {
-        val p = runLantern(listOf("--list", "--timeout", "90s")) { line -> if (!lanternPlaces(line)) note("[lantern] ${line.take(300)}") } ?: return knownPlaces(WayKind.Lantern)
+        val p = runLantern(listOf("--list", "--timeout", "90s")) { line -> if (!lanternPlaces(line) && Regex("could not|level=(WARN|ERROR)").containsMatchIn(line)) noteLantern(line) } ?: return knownPlaces(WayKind.Lantern)
         Programs.pause(LANTERN_PLACES_MS) { Programs.exitCode(p) != null }
         Programs.pause(500) { knownPlaces(WayKind.Lantern).isNotEmpty() }
         end(p)
@@ -308,7 +319,7 @@ class FreeWays(private val context: Context, private val note: (String) -> Unit)
                 }
                 else -> {
                     if (Regex("could not|error|failed", RegexOption.IGNORE_CASE).containsMatchIn(line)) problem.set(line)
-                    if (Regex("could not|level=(WARN|ERROR)").containsMatchIn(line)) note("[lantern] ${line.take(300)}")
+                    if (Regex("could not|level=(WARN|ERROR)").containsMatchIn(line)) noteLantern(line)
                 }
             }
         } ?: throw IOException("Lantern is already open for another connection; it runs one at a time")
