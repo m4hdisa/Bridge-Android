@@ -327,6 +327,15 @@ private fun ProtonAccount(model: AppModel) {
         keyboardActions = KeyboardActions(onDone = { signIn() }),
     )
     if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, protonWhy(step)), style = note, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
+    val context = LocalContext.current
+    if (step is Proton.Step.Failed && protonLocked(step)) Text(
+        stringResource(R.string.proton_unlock),
+        style = note,
+        color = Bridge.brand,
+        modifier = Modifier.padding(horizontal = 4.dp).clickable {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://proton.me/support/appeal-abuse")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        },
+    )
     if (step is Proton.Step.Routing) {
         // Which of Bridge's ways is being tried now; opening one can take a while.
         step.via?.let { Text(stringResource(R.string.proton_routing_via, it), style = note, modifier = Modifier.padding(horizontal = 4.dp)) }
@@ -334,7 +343,6 @@ private fun ProtonAccount(model: AppModel) {
     }
     PrimaryButton(stringResource(if (step is Proton.Step.Routing) R.string.proton_routing else if (working) R.string.proton_signing_in else R.string.proton_sign_in), { signIn() }, Modifier.fillMaxWidth(), enabled = !working && email.isNotBlank() && password.isNotEmpty())
     if (working) OutlineButton(stringResource(R.string.cancel), { model.protonCancel() }, Modifier.fillMaxWidth())
-    val context = LocalContext.current
     Text(
         stringResource(R.string.proton_create),
         style = note,
@@ -346,11 +354,14 @@ private fun ProtonAccount(model: AppModel) {
     Text(stringResource(R.string.proton_create_note), style = note, modifier = Modifier.padding(horizontal = 4.dp))
 }
 
+/** Proton locked the account itself ("unusual activity"): waiting, an appeal or another account helps, not another try. */
+private fun protonLocked(f: Proton.Step.Failed): Boolean = f.code == 2028 && Regex("unusual activity|limited access", RegexOption.IGNORE_CASE).containsMatchIn(f.why)
+
 /** Why signing in didn't work, in the user's language where Proton gave a known number; else Proton's own words. */
 @Composable
 private fun protonWhy(f: Proton.Step.Failed): String = when (f.code) {
     8002 -> stringResource(R.string.proton_err_password)
-    2028 -> stringResource(R.string.proton_err_too_many)
+    2028 -> stringResource(if (protonLocked(f)) R.string.proton_err_locked else R.string.proton_err_too_many)
     12087 -> stringResource(R.string.proton_err_check)
     5003, 5005 -> stringResource(R.string.proton_err_app)
     Proton.UNREACHABLE -> stringResource(R.string.proton_err_unreachable)

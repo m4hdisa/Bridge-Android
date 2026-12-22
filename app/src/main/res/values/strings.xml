@@ -422,6 +422,8 @@
     <string name="proton_create_note">(if Proton\'s site doesn\'t open, connect with Free WARP first).</string>
     <string name="proton_err_password">Wrong e-mail or password.</string>
     <string name="proton_err_too_many">Too many tries. Wait a while, then try again.</string>
+    <string name="proton_err_locked">Proton has temporarily locked this account because it saw unusual activity. Wait a day and try again, ask Proton to unlock it, or make a new free account below.</string>
+    <string name="proton_unlock">Ask Proton to unlock it</string>
     <string name="proton_err_check">Proton\'s check didn\'t pass. Try again.</string>
     <string name="proton_err_app">Proton didn\'t accept this app right now. Try again later.</string>
     <string name="proton_err_unreachable">None of Bridge\'s ways reached Proton from this network.</string>
