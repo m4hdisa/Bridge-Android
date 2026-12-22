@@ -96,11 +96,15 @@ class Tunnels(private val context: Context, private val log: File, private val a
 
     /**
      * Free, automatic: each free way in turn (Ways.autoOrder), with its own location and relay, until one
-     * connects. The one that did is tried first next time.
+     * connects. On a network seen before, what connected there goes first and what lately didn't goes last;
+     * on a new one, the way that connected last anywhere goes first.
      */
     private fun auto(store: Store, onDied: () -> Unit): Result {
-        val order = Ways.autoOrder(store.lastAuto).filter { FreeWays.isInstalled(context, it) && (it != WayKind.Proton || Proton.user(context) != null) }
+        val network = NetworkCode.of(context)
+        val seen = network?.let { store.autoSeen(it) }.orEmpty()
+        val order = (if (seen.isNotEmpty()) Ways.autoOrderOn(seen) else Ways.autoOrder(store.lastAuto)).filter { FreeWays.isInstalled(context, it) && (it != WayKind.Proton || Proton.user(context) != null) }
         val missed = mutableListOf<String>()
+        order.firstOrNull()?.takeIf { (seen[it]?.ok ?: 0) > 0 }?.let { note("Auto: ${it.label} connected on this network before, so it goes first") }
         for (kind in order) {
             if (off()) throw IOException("cancelled")
             note("Auto: trying ${kind.label}")
@@ -109,10 +113,12 @@ class Tunnels(private val context: Context, private val log: File, private val a
                 val result = connect(Ways.idOf(kind), store, onDied)
                 note("Auto: connected through ${kind.label}")
                 store.lastAuto = kind
+                network?.let { store.noteAuto(it, kind, true) }
                 return result
             } catch (e: IOException) {
                 if (off()) throw e
                 note("Auto: ${kind.label} didn't connect (${e.message})")
+                network?.let { store.noteAuto(it, kind, false) }
                 missed += kind.label
                 // Whatever this try left open goes before the next one starts.
                 for (r in runners) r.stop()

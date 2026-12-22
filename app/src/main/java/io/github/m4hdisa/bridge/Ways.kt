@@ -82,6 +82,27 @@ object Ways {
 
     fun autoOrder(last: WayKind?): List<WayKind> = listOfNotNull(last?.takeIf { it in AUTO_ORDER }) + AUTO_ORDER.filter { it != last }
 
+    /** What Auto saw of one free way on one network: when it last connected, and when it last didn't (ms, 0 never). */
+    data class Seen(val ok: Long = 0, val fail: Long = 0)
+
+    /** A way that connected on a network goes first there for this long. */
+    const val AUTO_OK_REMEMBER_MS = 14L * 24 * 3600_000
+    /** A way that didn't connect, after it last did, waits at the end on that network for this long. */
+    const val AUTO_FAIL_REMEMBER_MS = 6L * 3600_000
+
+    /**
+     * The order Auto tries the free ways in on one network: the ones that connected there, the latest first;
+     * then the ones not seen there, in the usual order; last, the ones that lately didn't (a newer failure
+     * outweighs an older success, since the filtering changes). As autoOrderOn in the Windows app.
+     */
+    fun autoOrderOn(seen: Map<WayKind, Seen>, now: Long = System.currentTimeMillis()): List<WayKind> {
+        fun okAt(k: WayKind): Long = seen[k]?.takeIf { it.ok > 0 && now - it.ok < AUTO_OK_REMEMBER_MS && it.fail <= it.ok }?.ok ?: 0
+        fun failed(k: WayKind): Boolean = seen[k]?.let { it.fail > 0 && now - it.fail < AUTO_FAIL_REMEMBER_MS && it.ok <= it.fail } ?: false
+        val good = AUTO_ORDER.filter { okAt(it) > 0 }.sortedByDescending { okAt(it) }
+        val bad = AUTO_ORDER.filter { it !in good && failed(it) }
+        return good + AUTO_ORDER.filter { it !in good && it !in bad } + bad
+    }
+
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */
     val FREE = listOf(WayKind.Psiphon, WayKind.Lantern, WayKind.Proton, WayKind.Opera, WayKind.VeePN, WayKind.OneVPN, WayKind.VpnGate, WayKind.Tor)
 

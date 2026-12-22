@@ -163,4 +163,17 @@ class WaysTest {
         val inside = Tor.torrc(9050, "d", null, "", 1080, emptyList(), "lyrebird", 7)
         assertTrue(inside, "127.0.0.1:1080" in inside && "UseBridges" !in inside)
     }
+
+    @Test
+    fun `Auto puts what connected on this network first and what lately didn't last`() {
+        val now = 1_000_000_000_000L
+        val h = 3_600_000L
+        assertEquals(Ways.autoOrder(null), Ways.autoOrderOn(emptyMap(), now))
+        val order = Ways.autoOrderOn(mapOf(WayKind.Psiphon to Ways.Seen(ok = now - h), WayKind.Lantern to Ways.Seen(ok = now - 2 * h), WayKind.Warp to Ways.Seen(fail = now - h)), now)
+        assertEquals(listOf(WayKind.Psiphon, WayKind.Lantern), order.take(2))
+        assertEquals(WayKind.Warp, order.last())
+        // A newer failure outweighs an older success; a success weeks old counts for nothing.
+        assertEquals(WayKind.Warp, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(ok = now - 5 * h, fail = now - h)), now).last())
+        assertEquals(Ways.autoOrder(null), Ways.autoOrderOn(mapOf(WayKind.Tor to Ways.Seen(ok = now - 20 * 24 * h)), now))
+    }
 }

@@ -152,6 +152,26 @@ class Store(context: Context) {
         get() = Hop.list(prefs.getString("chain", null)).takeIf { it.size == 2 } ?: listOf(Hop(WayKind.Warp), Hop(WayKind.Opera))
         set(value) = prefs.edit().putString("chain", Hop.text(value)).apply()
 
+    /** What Auto saw on each network (by NetworkCode, which says nothing about the network itself). */
+    fun autoSeen(network: String): Map<WayKind, Ways.Seen> {
+        val all = runCatching { org.json.JSONObject(prefs.getString("autoNetworks", null) ?: "{}") }.getOrNull() ?: return emptyMap()
+        val one = all.optJSONObject(network) ?: return emptyMap()
+        return one.keys().asSequence().mapNotNull { id -> WayKind.of(id)?.let { k -> one.optJSONObject(id)?.let { k to Ways.Seen(it.optLong("ok"), it.optLong("fail")) } } }.toMap()
+    }
+
+    /** Notes on this network that `kind` connected or didn't; only the 20 networks seen most lately are kept. */
+    fun noteAuto(network: String, kind: WayKind, ok: Boolean) {
+        val all = runCatching { org.json.JSONObject(prefs.getString("autoNetworks", null) ?: "{}") }.getOrNull() ?: org.json.JSONObject()
+        val one = all.optJSONObject(network) ?: org.json.JSONObject()
+        val seen = one.optJSONObject(kind.id) ?: org.json.JSONObject()
+        seen.put(if (ok) "ok" else "fail", System.currentTimeMillis())
+        one.put(kind.id, seen)
+        all.put(network, one)
+        fun newest(net: String): Long = all.optJSONObject(net)?.let { o -> o.keys().asSequence().maxOfOrNull { k -> o.optJSONObject(k)?.let { maxOf(it.optLong("ok"), it.optLong("fail")) } ?: 0L } } ?: 0L
+        all.keys().asSequence().toList().sortedByDescending { newest(it) }.drop(20).forEach { all.remove(it) }
+        prefs.edit().putString("autoNetworks", all.toString()).apply()
+    }
+
     /** The free way Auto connected through last time; it is tried first next time. */
     var lastAuto: WayKind?
         get() = WayKind.of(prefs.getString("lastAuto", null).orEmpty())
