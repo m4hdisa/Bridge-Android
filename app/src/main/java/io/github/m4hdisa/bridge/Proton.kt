@@ -64,7 +64,17 @@ object Proton {
      * already open (say, for a sign-in or another try at connecting) is shared, and each way is tried
      * at most once per call.
      */
-    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null, skip: Set<String> = emptySet()): Opened? = synchronized(routeLock) {
+    /**
+     * `only`: the way the user picked for signing in ("warp", "psiphon", "lantern", "tor" or "server:<id>");
+     * only that one is tried, opened for this sign-in alone.
+     */
+    fun apiRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)? = null, skip: Set<String> = emptySet(), only: String? = null): Opened? {
+        if (only == null) return sharedRoute(context, halt, onVia, skip)
+        val route = openRoute(context, halt, onVia, skip, only) ?: return null
+        return Opened(route.port, check = { route.alive }) { route.stop() }
+    }
+
+    private fun sharedRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?, skip: Set<String>): Opened? = synchronized(routeLock) {
         val open = shared?.takeIf { it.alive && skip.isEmpty() }
         if (open == null) shared?.stop()
         shared = open
@@ -89,11 +99,12 @@ object Proton {
     private var shared: Opened? = null
     private var users = 0
 
-    private fun openRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?, skip: Set<String> = emptySet()): Opened? {
-        note(context, "Proton VPN: its site is filtered here, so Bridge reaches it through another of its ways")
+    private fun openRoute(context: Context, halt: () -> Boolean, onVia: ((String) -> Unit)?, skip: Set<String> = emptySet(), only: String? = null): Opened? {
+        note(context, if (only == null) "Proton VPN: its site is filtered here, so Bridge reaches it through another of its ways" else "Proton VPN: signing in only through the way chosen ($only)")
         val log = log(context)
         fun works(o: Opened) = Net.pingThroughSocks(o.port, 12_000)
-        for (server in Store(context).servers.filter { OwnRelay.usable(it) && it.name !in skip }.take(2)) {
+        val own = Store(context).servers.filter { OwnRelay.usable(it) && it.name !in skip }
+        for (server in if (only == null) own.take(2) else own.filter { "server:${it.id}" == only }) {
             if (halt()) return null
             onVia?.invoke(server.name)
             val o = runCatching { OwnRelay.open(context, server, log) }.getOrNull() ?: continue
@@ -110,6 +121,7 @@ object Proton {
         for ((kind, open) in tries) {
             if (halt()) return null
             if (kind.label in skip) continue
+            if (only != null && only != kind.id) continue
             if (!FreeWays.isInstalled(context, kind)) continue
             note(context, "Proton VPN: trying to reach its API through ${kind.label}")
             onVia?.invoke(kind.label)
@@ -162,7 +174,8 @@ object Proton {
     }
 
     /** One sign-in: the program asks for a code or Proton's check when it needs one. */
-    class Login(private val context: Context, user: String, password: String, private val onStep: (Step, String?) -> Unit) {
+    /** `signInVia`: "auto", "direct" (no other way), or the one way picked (see [apiRoute]). */
+    class Login(private val context: Context, user: String, password: String, signInVia: String = "auto", private val onStep: (Step, String?) -> Unit) {
         @Volatile private var process: Process? = null
         @Volatile private var input: Writer? = null
         @Volatile private var route: Opened? = null
@@ -180,7 +193,8 @@ object Proton {
                     while (true) {
                         var via: String? = null
                         onStep(Step.Routing(), null)
-                        route = apiRoute(context, { cancelled }, { v -> via = v; if (!cancelled) onStep(Step.Routing(v), null) }, skip)
+                        route = if (signInVia == "direct") null.also { note(context, "Proton VPN sign-in: straight to Proton, as chosen") }
+                        else apiRoute(context, { cancelled }, { v -> via = v; if (!cancelled) onStep(Step.Routing(v), null) }, skip, signInVia.takeIf { it != "auto" })
                         if (cancelled) break
                         onStep(Step.Working, null)
                         val failed = attempt(user, password)

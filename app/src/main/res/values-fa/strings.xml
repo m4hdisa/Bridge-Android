@@ -421,6 +421,10 @@
     <string name="proton_err_too_many">تلاش زیاد شد. کمی صبر کنید و دوباره امتحان کنید.</string>
     <string name="proton_err_locked">Proton این حساب را به‌خاطر فعالیت غیرعادی موقتاً قفل کرده است. یک روز صبر کنید و دوباره امتحان کنید، از Proton بخواهید قفلش را باز کند، یا پایین همین‌جا یک حساب رایگان جدید بسازید.</string>
     <string name="proton_unlock">درخواست باز شدن قفل از Proton</string>
+    <string name="proton_via">ورود از طریق</string>
+    <string name="proton_via_auto">خودکار (پیشنهادی)</string>
+    <string name="proton_via_direct">اینترنت خودتان</string>
+    <string name="proton_via_note">فقط برای رسیدن به سایت Proton هنگام ورود. «خودکار» اول کانفیگ‌های شما، بعد WARP و بقیه‌ی راه‌های رایگان را امتحان می‌کند.</string>
     <string name="proton_err_check">بررسی Proton رد شد. دوباره امتحان کنید.</string>
     <string name="proton_err_app">Proton الان این برنامه را نپذیرفت. بعداً دوباره امتحان کنید.</string>
     <string name="proton_err_unreachable">هیچ‌کدام از راه‌های Bridge از این شبکه به Proton نرسید.</string>

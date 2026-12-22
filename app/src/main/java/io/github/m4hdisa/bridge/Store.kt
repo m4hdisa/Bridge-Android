@@ -244,6 +244,11 @@ class Store(context: Context) {
         set(value) = prefs.edit().putBoolean("cutByPhone", value).apply()
 
     /** For the emulator test only: Bridge's own traffic normally skips the VPN, so it can reach servers directly. */
+    /** What Proton's sign-in goes through: "auto", "direct", a way's id or "server:<id>". */
+    var protonSignInVia: String
+        get() = prefs.getString("protonSignInVia", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("protonSignInVia", value).apply()
+
     var includeSelf: Boolean
         get() = prefs.getBoolean("includeSelf", false)
         set(value) = prefs.edit().putBoolean("includeSelf", value).apply()

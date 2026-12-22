@@ -1086,14 +1086,14 @@ class AppModel(context: Context) {
         private set
     private var protonLogin: Proton.Login? = null
 
-    fun protonSignIn(user: String, password: String) {
+    fun protonSignIn(user: String, password: String, via: String = "auto") {
         // One sign-in at a time: a second tap mustn't start another next to the one still going.
         val now = protonStep
         if (user.isBlank() || password.isEmpty() || protonLogin != null || (now != Proton.Step.Idle && now !is Proton.Step.Failed)) return
         protonStep = Proton.Step.Working
         var login: Proton.Login? = null
         login = runCatching {
-            Proton.Login(app, user, password) { step, who ->
+            Proton.Login(app, user, password, via) { step, who ->
                 ui {
                     // A sign-in that was cancelled (or replaced) says nothing more.
                     if (protonLogin !== login && login != null) return@ui

@@ -71,6 +71,11 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.m4hdisa.bridge.AppModel
+import io.github.m4hdisa.bridge.OwnRelay
+import io.github.m4hdisa.bridge.Server
+import io.github.m4hdisa.bridge.Store
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import io.github.m4hdisa.bridge.Hop
 import io.github.m4hdisa.bridge.Proton
 import io.github.m4hdisa.bridge.R
@@ -308,9 +313,13 @@ private fun ProtonAccount(model: AppModel) {
     }
     if (step is Proton.Step.NeedCheck) ProtonCheck(step.url, step.proxyPort, { token, type -> model.protonChecked(token, type) }) { model.protonCancel() }
     val working = step is Proton.Step.Working || step is Proton.Step.Routing || step is Proton.Step.NeedCheck
+    val viaContext = LocalContext.current
+    val viaStore = remember { Store(viaContext) }
+    val ownRelays = remember { viaStore.servers.filter { OwnRelay.usable(it) } }
+    var via by remember { mutableStateOf(viaStore.protonSignInVia.let { v -> if (v.startsWith("server:") && ownRelays.none { "server:${it.id}" == v }) "auto" else v }) }
     fun signIn() {
         if (working || email.isBlank() || password.isEmpty()) return
-        model.protonSignIn(email, password)
+        model.protonSignIn(email, password, via)
         password = ""
     }
     OutlinedTextField(
@@ -326,6 +335,7 @@ private fun ProtonAccount(model: AppModel) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { signIn() }),
     )
+    ProtonSignInVia(via, ownRelays, enabled = !working) { v -> via = v; viaStore.protonSignInVia = v }
     if (step is Proton.Step.Failed) Text(stringResource(R.string.proton_failed, protonWhy(step)), style = note, color = Bridge.warning, modifier = Modifier.padding(horizontal = 4.dp))
     val context = LocalContext.current
     if (step is Proton.Step.Failed && protonLocked(step)) Text(
@@ -352,6 +362,30 @@ private fun ProtonAccount(model: AppModel) {
         },
     )
     Text(stringResource(R.string.proton_create_note), style = note, modifier = Modifier.padding(horizontal = 4.dp))
+}
+
+/** What the sign-in goes through: Automatic, the user's own internet, one of Bridge's ways or one of their configs. */
+@Composable
+private fun ProtonSignInVia(via: String, own: List<Server>, enabled: Boolean, onPick: (String) -> Unit) {
+    val choices = listOf("auto" to stringResource(R.string.proton_via_auto), "direct" to stringResource(R.string.proton_via_direct)) +
+        listOf(WayKind.Warp, WayKind.Psiphon, WayKind.Lantern, WayKind.Tor).map { it.id to it.label } +
+        own.map { "server:${it.id}" to it.name }
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Text(stringResource(R.string.proton_via), style = MaterialTheme.typography.bodySmall, color = Bridge.muted)
+        Box {
+            Text(
+                (choices.firstOrNull { it.first == via }?.second ?: choices[0].second) + "  ▾",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) Bridge.brand else Bridge.muted,
+                modifier = Modifier.padding(vertical = 6.dp).clickable(enabled = enabled) { open = true },
+            )
+            DropdownMenu(open, { open = false }) {
+                for ((value, name) in choices) DropdownMenuItem(text = { Text(name) }, onClick = { open = false; onPick(value) })
+            }
+        }
+        Text(stringResource(R.string.proton_via_note), style = MaterialTheme.typography.bodySmall, color = Bridge.muted)
+    }
 }
 
 /** Proton locked the account itself ("unusual activity"): waiting, an appeal or another account helps, not another try. */
