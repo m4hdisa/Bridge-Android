@@ -433,8 +433,11 @@ private fun ProtonCheck(url: String, proxyPort: Int?, onDone: (String, String) -
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
+                        // As Proton's own app (HV3DialogFragment): the page's own viewport, no zoomed-out wide one,
+                        // which drew the check small and made dragging its puzzle scroll the page instead.
+                        overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                        layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                        webChromeClient = android.webkit.WebChromeClient()
                         // The check's own parts (the captcha) come from other sites and need their cookies.
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         val main = android.os.Handler(android.os.Looper.getMainLooper())
