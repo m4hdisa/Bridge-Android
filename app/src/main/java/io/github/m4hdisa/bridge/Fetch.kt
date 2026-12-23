@@ -196,6 +196,8 @@ object PublicConfigs {
     private val CLOUDFLARE = where("cloudflare.txt")
     private const val KEEP_CLEAN = 24
     private const val KEEP_CLOUDFLARE = 8
+    /** How many of the closest are tested for real before the fastest are kept. */
+    private const val REAL_TEST_MAX = 60
 
     /** Why a public config is left out, or null: the same checks as on Windows. */
     fun refusal(p: ParsedLink): String? {
@@ -242,7 +244,7 @@ object PublicConfigs {
     }
 
     /** Downloads the lists, measures every config's address on this network and keeps the fastest, spread over many networks. */
-    fun find(progress: (String) -> Unit): List<Pair<String, Int>> {
+    fun find(context: android.content.Context? = null, progress: (String) -> Unit): List<Pair<String, Int>> {
         progress("download")
         val clean = downloadList(CLEAN)
         val cloudflare = runCatching { downloadList(CLOUDFLARE) }.getOrDefault(emptyList())
@@ -254,11 +256,31 @@ object PublicConfigs {
         } finally {
             pool.shutdownNow()
         }
-        val picked = spreadOut(measured.filter { it.third > 0 }.sortedBy { it.third }.map { Triple(it.first, it.second.host, it.third) }, KEEP_CLEAN)
+        val answered = measured.filter { it.third > 0 }.sortedBy { it.third }
+        // Of the ones whose port answers, the closest are tested for real (RealTest): many answer and carry nothing.
+        // A config Xray can't run keeps its TCP ping; one that carried nothing is left out.
+        val real = context?.let { c -> RealTest.delays(c, answered.take(REAL_TEST_MAX).map { it.first }) }.orEmpty()
+        val checked = if (real.isEmpty()) answered else answered.take(REAL_TEST_MAX).mapNotNull { (link, p, tcp) ->
+            when (val d = real[link]) {
+                null -> Triple(link, p, tcp)
+                DELAY_FAILED -> null
+                else -> Triple(link, p, d)
+            }
+        }.sortedBy { it.third }
+        val picked = spreadOut(checked.map { Triple(it.first, it.second.host, it.third) }, KEEP_CLEAN)
         // They all share one Cloudflare address, so one measurement says how they reach it.
         val viaCloudflare = cloudflare.mapNotNull { link -> runCatching { ShareLink.parse(link) }.getOrNull()?.takeIf { refusal(it) == null }?.let { link to it } }.take(KEEP_CLOUDFLARE)
         val cloudflareDelay = viaCloudflare.firstOrNull()?.second?.let { Net.tcpDelay(it.host, it.port) } ?: DELAY_FAILED
-        return picked + if (cloudflareDelay > 0) viaCloudflare.map { it.first to cloudflareDelay } else emptyList()
+        if (cloudflareDelay <= 0) return picked
+        // Each of these is a different server behind the same address, so each is tested for real when it can be.
+        val cfReal = context?.let { c -> RealTest.delays(c, viaCloudflare.map { it.first }) }.orEmpty()
+        return picked + viaCloudflare.mapNotNull { (link, _) ->
+            when (val d = cfReal[link]) {
+                null -> link to cloudflareDelay
+                DELAY_FAILED -> null
+                else -> link to d
+            }
+        }
     }
 
     /** At most two per /24 (or host name), since filtering often hits a whole operator's range at once. */

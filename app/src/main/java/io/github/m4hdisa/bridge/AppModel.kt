@@ -1294,7 +1294,7 @@ class AppModel(context: Context) {
         markBusy(R.string.public_downloading)
         work.execute {
             val result = runCatching {
-                PublicConfigs.find { step -> ui { busy = if (step == "test") R.string.public_testing else R.string.public_downloading } }
+                PublicConfigs.find(app) { step -> ui { busy = if (step == "test") R.string.public_testing else R.string.public_downloading } }
             }
             result.onSuccess { found ->
                 if (found.isNotEmpty()) {
@@ -1338,9 +1338,14 @@ class AppModel(context: Context) {
                     }
                 }
             }, 400, 400, java.util.concurrent.TimeUnit.MILLISECONDS)
+            // Disconnected, a TCP ping only says the server's port answers. VLESS, VMess, Trojan and Shadowsocks are
+            // tested for real instead, through Xray (RealTest), so a config that can't carry anything fails here,
+            // not when connecting. Connected, each goes through the running sing-box as before.
+            val real = if (session == null) list.filter { RealTest.testable(it.link) } else emptyList()
+            val realIds = real.map { it.id }.toSet()
             try {
                 pool.invokeAll(
-                    list.map { s ->
+                    list.filter { it.id !in realIds }.map { s ->
                         Callable {
                             val tag = session?.tags?.get(s.id)
                             val p = parse(s).getOrNull()
@@ -1357,6 +1362,15 @@ class AppModel(context: Context) {
                         }
                     },
                 )
+                if (real.isNotEmpty()) {
+                    val byLink = real.groupBy { it.link }
+                    RealTest.delays(app, byLink.keys) { link, delay ->
+                        for (s in byLink[link].orEmpty()) {
+                            results[s.id] = delay
+                            done.add(s.id)
+                        }
+                    }
+                }
             } finally {
                 ticker.shutdownNow()
                 ticker.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)
