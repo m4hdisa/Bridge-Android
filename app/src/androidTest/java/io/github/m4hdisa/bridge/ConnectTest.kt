@@ -136,6 +136,8 @@ class ConnectTest {
         store.selected = store.servers.single().id
         store.perApp = false
         store.includeSelf = false
+        // sing-box writes a line for each connection only in the detailed log (the core log is at warn otherwise).
+        store.detailedLog = true
         startVpn()
         val log = File(context.filesDir, BridgeVpnService.LOG_FILE)
         val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
