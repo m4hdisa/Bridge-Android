@@ -172,6 +172,17 @@ class Store(context: Context) {
         prefs.edit().putString("autoNetworks", all.toString()).apply()
     }
 
+    /** How long the last five connects to each server took (ms), the newest last. */
+    fun connectTimes(id: String): List<Long> =
+        runCatching { org.json.JSONObject(prefs.getString("connectTimes", null) ?: "{}").optJSONArray(id) }.getOrNull()
+            ?.let { a -> List(a.length()) { a.optLong(it) } }.orEmpty()
+
+    fun noteConnectTime(id: String, ms: Long) {
+        val all = runCatching { org.json.JSONObject(prefs.getString("connectTimes", null) ?: "{}") }.getOrNull() ?: org.json.JSONObject()
+        all.put(id, org.json.JSONArray((connectTimes(id) + ms).takeLast(5)))
+        prefs.edit().putString("connectTimes", all.toString()).apply()
+    }
+
     /** The free way Auto connected through last time; it is tried first next time. */
     var lastAuto: WayKind?
         get() = WayKind.of(prefs.getString("lastAuto", null).orEmpty())

@@ -537,4 +537,5 @@
     <string name="background_prompt_text">So the VPN stays on when Bridge is closed, let it run in the background: on the page that opens, tap Battery and choose Unrestricted (on some phones: Battery optimization, then Don\'t optimize).</string>
     <string name="background_later">Later</string>
     <string name="background_allow">Allow</string>
+    <string name="usually_about">usually about %1$d s</string>
 </resources>

@@ -36,8 +36,8 @@ data class BoxInput(
     val fakeIp: Boolean = true,
     /** sing-box's cache file, which keeps the made-up answers across reconnects. */
     val cachePath: String? = null,
-    /** "info", or "debug" for the detailed log. */
-    val logLevel: String = "info",
+    /** "warn": not a line for every connection apps open, which only spent battery on writing the log; "debug" for the detailed log. */
+    val logLevel: String = "warn",
 )
 
 /** The config, and each server's outbound tag in it. */

@@ -468,6 +468,14 @@ class AppModel(context: Context) {
 
     val running get() = status == VpnState.Status.Running
 
+    /** When this connect started, to learn how long connecting takes; null when not connecting. */
+    private var startingAt: Long? = null
+    private var startingFor: String? = null
+
+    /** What connecting to the selected server usually takes, in whole seconds: the middle of its last five; null when not known. As on Windows. */
+    val usualConnectSeconds: Long?
+        get() = store.connectTimes(selected).sorted().takeIf { it.isNotEmpty() }?.let { (it[it.size / 2] / 1000).coerceAtLeast(1) }
+
     private fun onVpnState() {
         val wasRunning = status == VpnState.Status.Running
         status = VpnState.status
@@ -476,6 +484,12 @@ class AppModel(context: Context) {
         progressArgs = VpnState.progressArgs
         trying = VpnState.trying
         if (wasRunning && status == VpnState.Status.Running) return
+        if (status == VpnState.Status.Starting && startingAt == null) {
+            startingAt = System.currentTimeMillis()
+            startingFor = selected
+        }
+        if (status == VpnState.Status.Running) startingAt?.let { at -> startingFor?.let { store.noteConnectTime(it, System.currentTimeMillis() - at) } }
+        if (status != VpnState.Status.Starting) startingAt = null
         // The full test opens ways on this line too: it makes room for the connection.
         if (status != VpnState.Status.Stopped) stopWayTest()
         // Connecting again: the SNI finder that was looking makes way for it.
@@ -1309,7 +1323,7 @@ class AppModel(context: Context) {
         measuring = measuring + ids
         work.execute {
             val results = ConcurrentHashMap<String, Int>()
-            val pool = Executors.newFixedThreadPool(if (session != null) 8 else 32)
+            val pool = Executors.newFixedThreadPool(if (session != null) 8 else 16)
             // Each server shows its delay as soon as it has one, not all of them when the slowest is done.
             val done = java.util.concurrent.ConcurrentLinkedQueue<String>()
             val shown = mutableSetOf<String>()

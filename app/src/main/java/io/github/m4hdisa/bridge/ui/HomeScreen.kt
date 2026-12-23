@@ -110,7 +110,12 @@ fun HomeScreen(model: AppModel, onConnect: () -> Unit, onOpenServers: () -> Unit
                     onClick = if (adding) onAdd else onConnect,
                     side = min(maxHeight, 224.dp).coerceAtLeast(96.dp),
                     icon = if (adding) Icons.Plus else Icons.Power,
-                    note = if (status == VpnState.Status.Running) ({ elapsed(model.connectedAt) }) else null,
+                    note = when {
+                        status == VpnState.Status.Running -> ({ elapsed(model.connectedAt) })
+                        // Connecting: how long it usually takes, so a slow connect doesn't look stuck. As on Windows.
+                        status == VpnState.Status.Starting -> model.usualConnectSeconds?.takeIf { it >= 3 }?.let { s -> { stringResource(R.string.usually_about, s) } }
+                        else -> null
+                    },
                 )
             }
             ConnectionCard(model, canConnect, mapHeight)

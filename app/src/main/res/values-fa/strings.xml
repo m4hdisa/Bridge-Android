@@ -534,4 +534,5 @@
     <string name="background_prompt_text">برای این‌که با بستن Bridge اتصال قطع نشود، اجازه دهید در پس‌زمینه اجرا شود: در صفحه‌ای که باز می‌شود «باتری» را بزنید و «بدون محدودیت» را انتخاب کنید (در بعضی گوشی‌ها: «بهینه‌سازی باتری» و بعد «بهینه نشود»).</string>
     <string name="background_later">بعداً</string>
     <string name="background_allow">اجازه می‌دهم</string>
+    <string name="usually_about">معمولاً حدود %1$d ثانیه</string>
 </resources>
