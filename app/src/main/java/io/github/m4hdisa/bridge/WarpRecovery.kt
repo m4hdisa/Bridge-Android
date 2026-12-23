@@ -62,6 +62,9 @@ class WarpRecovery(private val waits: List<Long> = WAITS) {
         /** Asleep for at least this long since the last check that worked. */
         const val ASLEEP_MS = 30_000L
 
+        /** For this long after the phone moved to another network, a dead tunnel is treated as after sleep. */
+        const val MOVED_MS = 45_000L
+
         /** How often the connection is checked. */
         const val CHECK_EVERY_MS = 5_000L
 

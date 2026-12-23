@@ -1310,6 +1310,20 @@ class AppModel(context: Context) {
         work.execute {
             val results = ConcurrentHashMap<String, Int>()
             val pool = Executors.newFixedThreadPool(if (session != null) 8 else 32)
+            // Each server shows its delay as soon as it has one, not all of them when the slowest is done.
+            val done = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val shown = mutableSetOf<String>()
+            val ticker = Executors.newSingleThreadScheduledExecutor()
+            ticker.scheduleWithFixedDelay({
+                val fresh = generateSequence { done.poll() }.toList().filter { shown.add(it) }
+                if (fresh.isNotEmpty()) {
+                    store.setDelays(fresh.mapNotNull { id -> results[id]?.let { id to it } }.toMap())
+                    ui {
+                        measuring = measuring - fresh.toSet()
+                        reload()
+                    }
+                }
+            }, 400, 400, java.util.concurrent.TimeUnit.MILLISECONDS)
             try {
                 pool.invokeAll(
                     list.map { s ->
@@ -1324,11 +1338,14 @@ class AppModel(context: Context) {
                                 else -> bestOf { Net.tcpDelay(p.host, p.port) }
                             }
                             if (delay != null) results[s.id] = delay
+                            done.add(s.id)
                             Unit
                         }
                     },
                 )
             } finally {
+                ticker.shutdownNow()
+                ticker.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)
                 pool.shutdownNow()
             }
             store.setDelays(results)

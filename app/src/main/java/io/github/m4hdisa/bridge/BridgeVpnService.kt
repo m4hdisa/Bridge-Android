@@ -396,7 +396,9 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 if (!isLive(clash)) return@Thread
                 val gone = ended()
                 if (gone) endSeen = true
-                val slept = asleep() - asleepAtOk >= WarpRecovery.ASLEEP_MS
+                // Just moved to another network: a tunnel that stops answering now won't come back, as after sleep.
+                val moved = SystemClock.elapsedRealtime() - (monitor?.movedAt ?: 0L) < WarpRecovery.MOVED_MS
+                val slept = asleep() - asleepAtOk >= WarpRecovery.ASLEEP_MS || moved
                 val ok = !gone && Clash.delay(clash, "proxy", if (slept) ASLEEP_TIMEOUT_MS else CHECK_TIMEOUT_MS) > 0
                 if (!isLive(clash)) return@Thread
                 if (ok) asleepAtOk = asleep()

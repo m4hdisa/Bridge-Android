@@ -98,7 +98,17 @@ class NetworkMonitor(context: Context) {
         if (listener != null) report(defaultNetwork ?: connectivity.activeNetwork)
     }
 
+    /**
+     * When the phone last moved to another network (Wi-Fi to mobile data, another Wi-Fi), in
+     * SystemClock.elapsedRealtime; 0 never. A tunnel that dies right after is the old network's.
+     */
+    @Volatile
+    var movedAt = 0L
+        private set
+
     private fun update(network: Network?) {
+        // Losing the network is no move; the one that comes after it, or a straight switch, is.
+        if (network != null && network != defaultNetwork) movedAt = android.os.SystemClock.elapsedRealtime()
         defaultNetwork = network
         report(network)
     }
