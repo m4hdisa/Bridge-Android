@@ -28,8 +28,11 @@ object NetworkCode {
             return code("mobile|$operator")
         }
         val link = connectivity.getLinkProperties(network) ?: return null
-        val router = link.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress }.sorted()
-        code("fixed|$router|${link.dnsServers.map { it.hostAddress }}|${link.domains}")
+        // IPv4 only: IPv6 addresses (and the DNS servers given with them) change on many lines every day or
+        // so, which made the same Wi-Fi look like a new network each time and Auto forget what it learned there.
+        val router = link.routes.filter { it.isDefaultRoute }.mapNotNull { (it.gateway as? java.net.Inet4Address)?.hostAddress }.sorted()
+        val dns = link.dnsServers.filterIsInstance<java.net.Inet4Address>().map { it.hostAddress }.sorted()
+        code("fixed|$router|$dns|${link.domains}")
     }.getOrNull()
 
     private fun code(id: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).take(6).joinToString("") { "%02x".format(it) }

@@ -156,7 +156,7 @@ class Store(context: Context) {
     fun autoSeen(network: String): Map<WayKind, Ways.Seen> {
         val all = runCatching { org.json.JSONObject(prefs.getString("autoNetworks", null) ?: "{}") }.getOrNull() ?: return emptyMap()
         val one = all.optJSONObject(network) ?: return emptyMap()
-        return one.keys().asSequence().mapNotNull { id -> WayKind.of(id)?.let { k -> one.optJSONObject(id)?.let { k to Ways.Seen(it.optLong("ok"), it.optLong("fail")) } } }.toMap()
+        return one.keys().asSequence().mapNotNull { id -> WayKind.of(id)?.let { k -> one.optJSONObject(id)?.let { k to Ways.Seen(it.optLong("ok"), it.optLong("fail"), it.optInt("n", if (it.optLong("fail") > it.optLong("ok")) 1 else 0)) } } }.toMap()
     }
 
     /** Notes on this network that `kind` connected or didn't; only the 20 networks seen most lately are kept. */
@@ -165,6 +165,8 @@ class Store(context: Context) {
         val one = all.optJSONObject(network) ?: org.json.JSONObject()
         val seen = one.optJSONObject(kind.id) ?: org.json.JSONObject()
         seen.put(if (ok) "ok" else "fail", System.currentTimeMillis())
+        // How many times in a row it didn't connect since it last did.
+        seen.put("n", if (ok) 0 else seen.optInt("n", if (seen.optLong("fail") > seen.optLong("ok")) 1 else 0) + 1)
         one.put(kind.id, seen)
         all.put(network, one)
         fun newest(net: String): Long = all.optJSONObject(net)?.let { o -> o.keys().asSequence().maxOfOrNull { k -> o.optJSONObject(k)?.let { maxOf(it.optLong("ok"), it.optLong("fail")) } ?: 0L } } ?: 0L

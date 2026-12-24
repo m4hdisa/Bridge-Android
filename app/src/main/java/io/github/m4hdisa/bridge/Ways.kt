@@ -82,25 +82,39 @@ object Ways {
 
     fun autoOrder(last: WayKind?): List<WayKind> = listOfNotNull(last?.takeIf { it in AUTO_ORDER }) + AUTO_ORDER.filter { it != last }
 
-    /** What Auto saw of one free way on one network: when it last connected, and when it last didn't (ms, 0 never). */
-    data class Seen(val ok: Long = 0, val fail: Long = 0)
+    /** What Auto saw of one free way on one network: when it last connected, when it last didn't (ms, 0 never), and how many times it didn't since it last did. */
+    data class Seen(val ok: Long = 0, val fail: Long = 0, val n: Int = if (fail > ok) 1 else 0)
 
     /** A way that connected on a network goes first there for this long. */
     const val AUTO_OK_REMEMBER_MS = 14L * 24 * 3600_000
-    /** A way that didn't connect, after it last did, waits at the end on that network for this long. */
+    /** A way that lately didn't connect waits at the end on that network for this long (one that connected there before: after failing twice in a row). */
     const val AUTO_FAIL_REMEMBER_MS = 6L * 3600_000
 
     /**
-     * The order Auto tries the free ways in on one network: the ones that connected there, the latest first;
-     * then the ones not seen there, in the usual order; last, the ones that lately didn't (a newer failure
-     * outweighs an older success, since the filtering changes). As autoOrderOn in the Windows app.
+     * The order Auto tries the free ways in on one network, as autoOrderOn in the Windows app:
+     * 1. the ones that connected there and haven't failed since, the latest first;
+     * 2. the ones that connected there but failed once since (one bad moment doesn't undo what was learned);
+     * 3. the ones not seen there, the one that connected last anywhere first;
+     * 4. last, the ones that lately didn't connect there (one that had connected: twice in a row).
      */
-    fun autoOrderOn(seen: Map<WayKind, Seen>, now: Long = System.currentTimeMillis()): List<WayKind> {
-        fun okAt(k: WayKind): Long = seen[k]?.takeIf { it.ok > 0 && now - it.ok < AUTO_OK_REMEMBER_MS && it.fail <= it.ok }?.ok ?: 0
-        fun failed(k: WayKind): Boolean = seen[k]?.let { it.fail > 0 && now - it.fail < AUTO_FAIL_REMEMBER_MS && it.ok <= it.fail } ?: false
-        val good = AUTO_ORDER.filter { okAt(it) > 0 }.sortedByDescending { okAt(it) }
-        val bad = AUTO_ORDER.filter { it !in good && failed(it) }
-        return good + AUTO_ORDER.filter { it !in good && it !in bad } + bad
+    fun autoOrderOn(seen: Map<WayKind, Seen>, now: Long = System.currentTimeMillis(), last: WayKind? = null): List<WayKind> {
+        fun rank(k: WayKind): Int {
+            val s = seen[k] ?: return 2
+            val okRecent = s.ok > 0 && now - s.ok < AUTO_OK_REMEMBER_MS
+            val failAfter = s.fail > s.ok
+            val failRecent = failAfter && now - s.fail < AUTO_FAIL_REMEMBER_MS
+            return when {
+                okRecent && !failAfter -> 0
+                okRecent && !(failRecent && s.n >= 2) -> 1
+                failRecent -> 3
+                else -> 2
+            }
+        }
+        return autoOrder(last).withIndex().sortedWith(
+            compareBy<IndexedValue<WayKind>> { rank(it.value) }
+                .thenByDescending { if (rank(it.value) < 2) seen[it.value]?.ok ?: 0L else 0L }
+                .thenBy { it.index },
+        ).map { it.value }
     }
 
     /** The networks with a row of their own on the Servers page, besides Free WARP and Firefox VPN. */

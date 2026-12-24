@@ -176,4 +176,17 @@ class WaysTest {
         assertEquals(WayKind.Warp, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(ok = now - 5 * h, fail = now - h)), now).last())
         assertEquals(Ways.autoOrder(null), Ways.autoOrderOn(mapOf(WayKind.Tor to Ways.Seen(ok = now - 20 * 24 * h)), now))
     }
+
+    @Test
+    fun `One failure doesn't undo what Auto learned on a network, two in a row do`() {
+        val now = 1_000_000_000_000L
+        val h = 3_600_000L
+        // Psiphon connected, then failed once: after Opera (which hasn't failed) but before the ways never seen here.
+        val once = Ways.autoOrderOn(mapOf(WayKind.Psiphon to Ways.Seen(ok = now - 5 * h, fail = now - h, n = 1), WayKind.Opera to Ways.Seen(ok = now - 2 * h)), now)
+        assertEquals(listOf(WayKind.Opera, WayKind.Psiphon), once.take(2))
+        // Twice in a row: last.
+        assertEquals(WayKind.Psiphon, Ways.autoOrderOn(mapOf(WayKind.Psiphon to Ways.Seen(ok = now - 5 * h, fail = now - h, n = 2)), now).last())
+        // The ways not seen here start with the one that connected last anywhere.
+        assertEquals(WayKind.Tor, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(fail = now - h)), now, WayKind.Tor).first())
+    }
 }

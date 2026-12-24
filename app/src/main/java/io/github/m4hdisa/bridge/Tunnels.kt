@@ -102,8 +102,12 @@ class Tunnels(private val context: Context, private val log: File, private val a
     private fun auto(store: Store, onDied: () -> Unit): Result {
         val network = NetworkCode.of(context)
         val seen = network?.let { store.autoSeen(it) }.orEmpty()
-        val order = (if (seen.isNotEmpty()) Ways.autoOrderOn(seen) else Ways.autoOrder(store.lastAuto)).filter { FreeWays.isInstalled(context, it) && (it != WayKind.Proton || Proton.user(context) != null) }
+        val order = (if (seen.isNotEmpty()) Ways.autoOrderOn(seen, last = store.lastAuto) else Ways.autoOrder(store.lastAuto)).filter { FreeWays.isInstalled(context, it) && (it != WayKind.Proton || Proton.user(context) != null) }
         val missed = mutableListOf<String>()
+        // Failures are written only once another way connects: when none does, the network itself is down
+        // (or moving), and that says nothing about the ways, so it mustn't wipe out what was learned.
+        val failedHere = mutableListOf<WayKind>()
+        autoConnected = null
         order.firstOrNull()?.takeIf { (seen[it]?.ok ?: 0) > 0 }?.let { note("Auto: ${it.label} connected on this network before, so it goes first") }
         for (kind in order) {
             if (off()) throw IOException("cancelled")
@@ -113,12 +117,16 @@ class Tunnels(private val context: Context, private val log: File, private val a
                 val result = connect(Ways.idOf(kind), store, onDied)
                 note("Auto: connected through ${kind.label}")
                 store.lastAuto = kind
-                network?.let { store.noteAuto(it, kind, true) }
+                network?.let { n ->
+                    for (f in failedHere) store.noteAuto(n, f, false)
+                    store.noteAuto(n, kind, true)
+                }
+                autoConnected = network?.let { it to kind }
                 return result
             } catch (e: IOException) {
                 if (off()) throw e
                 note("Auto: ${kind.label} didn't connect (${e.message})")
-                network?.let { store.noteAuto(it, kind, false) }
+                failedHere += kind
                 missed += kind.label
                 // Whatever this try left open goes before the next one starts.
                 for (r in runners) r.stop()
@@ -390,6 +398,18 @@ class Tunnels(private val context: Context, private val log: File, private val a
         private const val RELAY_REMEMBER_TOR_MS = 60 * 60 * 1000L
 
         /** The connection on these tunnels went silent and Bridge is about to connect again. */
+        /** The network and way Auto connected through on this connection: noted as failed there if it stops carrying traffic. */
+        @Volatile
+        var autoConnected: Pair<String, WayKind>? = null
+
+        /** Auto's way connected and then stopped carrying traffic: next time the other ways that work on this network go first. */
+        fun autoDied(store: Store): WayKind? {
+            val (network, kind) = autoConnected ?: return null
+            autoConnected = null
+            store.noteAuto(network, kind, false)
+            return kind
+        }
+
         fun died(hops: List<Hop>) {
             val inner = hops.lastOrNull()?.kind ?: return
             val now = System.currentTimeMillis()

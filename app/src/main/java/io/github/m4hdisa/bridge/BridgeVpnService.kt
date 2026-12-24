@@ -148,6 +148,8 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 // apps keep using them after a reconnect; otherwise each connection has a file of its own.
                 .copy(logPath = log.path, clash = clash, proxy = proxy, cachePath = if (store.fakeIp) File(filesDir, FAKEIP_CACHE).path else freshCacheFile().path)
             var way: Tunnels.Result? = null
+            // Only Auto's own connect says which way it went through; any other connection has none.
+            Tunnels.autoConnected = null
             if (Ways.isWay(store.selected)) {
                 programEnded = false
                 val opening = Tunnels(this, warpLog) { stopping }.also { tunnels = it }
@@ -432,6 +434,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 val tries = recovery.tries
                 warpNote("${way.hops.last().kind.label} stopped carrying traffic, so Bridge connects it again${if (tries > 1) " (try $tries)" else ""}")
                 Tunnels.died(way.hops)
+                Tunnels.autoDied(Store(this))?.let { warpNote("Auto: ${it.label} stopped carrying traffic on this network, so it goes after the others that work here next time") }
                 connectAgain(clash)
                 return@Thread
             }
