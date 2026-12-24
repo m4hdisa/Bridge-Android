@@ -172,8 +172,8 @@ class WaysTest {
         val order = Ways.autoOrderOn(mapOf(WayKind.Psiphon to Ways.Seen(ok = now - h), WayKind.Lantern to Ways.Seen(ok = now - 2 * h), WayKind.Warp to Ways.Seen(fail = now - h)), now)
         assertEquals(listOf(WayKind.Psiphon, WayKind.Lantern), order.take(2))
         assertEquals(WayKind.Warp, order.last())
-        // A newer failure outweighs an older success; a success weeks old counts for nothing.
-        assertEquals(WayKind.Warp, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(ok = now - 5 * h, fail = now - h)), now).last())
+        // Newer failures (twice in a row) outweigh an older success; a success weeks old counts for nothing.
+        assertEquals(WayKind.Warp, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(ok = now - 5 * h, fail = now - h, n = 2)), now).last())
         assertEquals(Ways.autoOrder(null), Ways.autoOrderOn(mapOf(WayKind.Tor to Ways.Seen(ok = now - 20 * 24 * h)), now))
     }
 
