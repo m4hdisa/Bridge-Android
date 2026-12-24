@@ -144,6 +144,8 @@
     <string name="language_system">Phone\'s language</string>
     <string name="language_fa" translatable="false">فارسی</string>
     <string name="language_en" translatable="false">English</string>
+    <string name="language_ru" translatable="false">Русский</string>
+    <string name="language_zh" translatable="false">简体中文</string>
     <string name="about">About</string>
     <string name="version">Version %1$s</string>
     <string name="credits">Bridge by m4hdisa: github.com/m4hdisa/Bridge-Android. Free software under the GPL-3.0 with added terms (ADDITIONAL-TERMS.md): a copy must keep this credit and have its own name and icon. Runs on sing-box (GPL-3.0-or-later), Xray (MPL-2.0), for Free WARP, Aether (AGPL-3.0) and Psiphon (GPL-3.0), and for Firefox VPN, Arman VPN\'s core (GPL-3.0, github.com/armanlife/arman-vpn-client), all unmodified. Tor and its bridges come unmodified from the Tor Project; Lantern runs Lantern\'s own client core, radiance (GPL-3.0, github.com/getlantern/radiance), unmodified, and is not made or endorsed by Lantern; Opera, VeePN and VPN Gate are reached by Bridge\'s own client, built on gVisor (Apache-2.0). Firefox VPN is not made, owned or endorsed by Mozilla. QR codes: ZXing (Apache-2.0). Fonts: Geist and Vazirmatn (SIL OFL 1.1). Icons: Lucide (ISC) and Phosphor (MIT). Bridge is not associated with these projects.</string>

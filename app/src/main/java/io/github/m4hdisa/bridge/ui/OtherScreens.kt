@@ -325,10 +325,10 @@ private enum class SettingsSheet { Language, Credits, Privacy }
 @Composable
 fun SettingsPage(model: AppModel, onOpenApps: () -> Unit) {
     var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
-    val tags = listOf("", "fa", "en")
+    val tags = listOf("", "fa", "en", "ru", "zh-CN")
     val current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
     val chosenLanguage = tags.firstOrNull { it.isNotEmpty() && current.startsWith(it) } ?: ""
-    val languages = mapOf("" to stringResource(R.string.language_system), "fa" to stringResource(R.string.language_fa), "en" to stringResource(R.string.language_en))
+    val languages = mapOf("" to stringResource(R.string.language_system), "fa" to stringResource(R.string.language_fa), "en" to stringResource(R.string.language_en), "ru" to stringResource(R.string.language_ru), "zh-CN" to stringResource(R.string.language_zh))
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         AppHeader(stringResource(R.string.settings_title), { HeaderTile(Icons.GearSixFill) })
         Spacer(Modifier.height(10.dp))
