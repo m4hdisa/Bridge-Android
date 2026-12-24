@@ -204,10 +204,13 @@ object Ways {
     /**
      * The order to try relays in. A way picked by itself goes by itself: the own line always has the
      * first go, then the relay that worked last. Only one that just died, also the own line, waits for the end.
+     * `here`: what connected this way on this network last time; it goes first, even before the own line, since
+     * the own line lost to it then (a way that needed a relay here would otherwise go straight first each time).
      */
-    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null): List<WayKind?> = RELAYS.filter { it != inner && (it == null || canNest(it, inner) && inner != WayKind.Lantern) }.sortedBy { r ->
+    fun relayOrder(inner: WayKind, last: Past? = null, dead: Past? = null, here: Past? = null): List<WayKind?> = RELAYS.filter { it != inner && (it == null || canNest(it, inner) && inner != WayKind.Lantern) }.sortedBy { r ->
         when {
             dead != null && r == dead.kind -> 3
+            here != null && r == here.kind -> -1
             r == null -> 0
             last != null && r == last.kind -> 1
             else -> 2

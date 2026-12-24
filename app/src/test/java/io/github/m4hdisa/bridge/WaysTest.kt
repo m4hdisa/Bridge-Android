@@ -189,4 +189,13 @@ class WaysTest {
         // The ways not seen here start with the one that connected last anywhere.
         assertEquals(WayKind.Tor, Ways.autoOrderOn(mapOf(WayKind.Warp to Ways.Seen(fail = now - h)), now, WayKind.Tor).first())
     }
+
+    @Test
+    fun `A relay that carried a way on this network goes first there, before the own line`() {
+        assertEquals(listOf(WayKind.Opera, null), Ways.relayOrder(WayKind.Psiphon, Ways.Past(WayKind.Opera), null, Ways.Past(WayKind.Opera)).take(2))
+        // Without a record here, the own line still goes first.
+        assertEquals(null, Ways.relayOrder(WayKind.Psiphon, Ways.Past(WayKind.Opera)).first())
+        // One that just died waits for the end, even when it worked here.
+        assertEquals(WayKind.Opera, Ways.relayOrder(WayKind.Psiphon, Ways.Past(WayKind.Opera), Ways.Past(WayKind.Opera), Ways.Past(WayKind.Opera)).last())
+    }
 }

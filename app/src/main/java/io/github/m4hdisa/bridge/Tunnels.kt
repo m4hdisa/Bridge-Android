@@ -217,8 +217,11 @@ class Tunnels(private val context: Context, private val log: File, private val a
         val name = hop.kind.label
         fun called(r: WayKind?) = r?.label ?: "your own internet"
         val past = DEAD[hop.kind]?.takeIf { System.currentTimeMillis() - it.second < RELAY_DEAD_MS }?.first
-        val last = lastRelay(hop.kind)
-        val order = Ways.relayOrder(hop.kind, last, past).filter { !(skipOwn && it == null) && (it == null || free.installed(it)) }
+        val network = NetworkCode.of(context)
+        val here = network?.let { relayHere(hop.kind, it) }
+        val last = here ?: lastRelay(hop.kind)
+        val order = Ways.relayOrder(hop.kind, last, past, here).filter { !(skipOwn && it == null) && (it == null || free.installed(it)) }
+        if (here?.kind != null && order.firstOrNull() == here.kind) note("$name: it connected through ${called(here.kind)} on this network last time, so that goes first")
         val failed = CopyOnWriteArrayList<Ways.Past>()
         val errors = CopyOnWriteArrayList<String>()
         val won = java.util.concurrent.atomic.AtomicReference<Attempt?>()
@@ -271,7 +274,7 @@ class Tunnels(private val context: Context, private val log: File, private val a
         }
         if (w == null) throw IOException("$name could not connect through any relay: ${errors.joinToString("; ")}")
         note("$name connected${w.relay?.let { " through ${it.label}" } ?: ""} (local SOCKS ${w.opened.port})")
-        rememberRelay(hop.kind, w.relay)
+        rememberRelay(hop.kind, w.relay, network)
         return Result(w.opened.port, if (w.relay == null) listOf(hop) else listOf(Hop(w.relay), hop), w.relay != null, failed.toList())
     }
 
@@ -283,10 +286,23 @@ class Tunnels(private val context: Context, private val log: File, private val a
         return Ways.Past(relay).takeIf { System.currentTimeMillis() - o.optLong("at") < (if (relay == WayKind.Tor) RELAY_REMEMBER_TOR_MS else RELAY_REMEMBER_MS) }
     }
 
-    /** Counted from when it was found, not from its last use: the faster ones get another chance in time. */
-    private fun rememberRelay(kind: WayKind, relay: WayKind?) {
-        if (lastRelay(kind)?.let { it.kind == relay } == true) return
-        runCatching { relayFile.writeText(relays().put(kind.id, JSONObject().put("relay", relay?.id ?: "none").put("at", System.currentTimeMillis())).toString()) }
+    /** What `kind` connected through on this network last time (NetworkCode), if that isn't long ago. */
+    private fun relayHere(kind: WayKind, network: String): Ways.Past? {
+        val o = relays().optJSONObject("${kind.id}@$network") ?: return null
+        return Ways.Past(WayKind.of(o.optString("relay"))).takeIf { System.currentTimeMillis() - o.optLong("at") < RELAY_HERE_REMEMBER_MS }
+    }
+
+    /**
+     * By kind, counted from when it was found, not from its last use: the faster ones get another chance in time.
+     * On this network (`network`), from its last use, since it goes first there each time it still works.
+     */
+    private fun rememberRelay(kind: WayKind, relay: WayKind?, network: String? = null) {
+        val all = relays()
+        if (lastRelay(kind)?.let { it.kind == relay } != true) all.put(kind.id, JSONObject().put("relay", relay?.id ?: "none").put("at", System.currentTimeMillis()))
+        if (network != null) all.put("${kind.id}@$network", JSONObject().put("relay", relay?.id ?: "none").put("at", System.currentTimeMillis()))
+        // Only the networks used most lately are kept.
+        all.keys().asSequence().filter { '@' in it }.toList().sortedByDescending { all.optJSONObject(it)?.optLong("at") ?: 0L }.drop(RELAY_HERE_KEPT).forEach { all.remove(it) }
+        runCatching { relayFile.writeText(all.toString()) }
     }
 
     /** What the full test showed: for each network, the best thing to reach it through. */
@@ -395,6 +411,10 @@ class Tunnels(private val context: Context, private val log: File, private val a
         private val WARP_DEATHS = mutableListOf<Long>()
         private const val RELAY_DEAD_MS = 10 * 60 * 1000L
         private const val RELAY_REMEMBER_MS = 12 * 60 * 60 * 1000L
+        /** What a way connected through on one network goes first there for this long after it was last used. */
+        private const val RELAY_HERE_REMEMBER_MS = 7 * 24 * 60 * 60 * 1000L
+        /** At most this many way-and-network records are kept. */
+        private const val RELAY_HERE_KEPT = 200
         private const val RELAY_REMEMBER_TOR_MS = 60 * 60 * 1000L
 
         /** The connection on these tunnels went silent and Bridge is about to connect again. */
