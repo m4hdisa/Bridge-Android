@@ -3,6 +3,7 @@ package io.github.m4hdisa.bridge
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Looper
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +16,8 @@ import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.ceil
 
 /** A Firefox VPN problem in the user's words: a string resource, and the details for the log. */
@@ -403,6 +406,7 @@ class FoxCore private constructor(private val context: Context) {
      * SOCKS port once a request gets through it.
      */
     fun connect(country: String, through: Int? = null, cancelled: () -> Boolean): Int {
+        waitForStop()
         note("connecting${if (country.isNotEmpty()) " in $country" else ""}${if (through != null) " through local SOCKS $through" else ""}")
         if (accounts().none { it.ready }) throw FoxException(R.string.fox_sign_in_first, "Sign in to Firefox VPN first")
         if (through != null && !portOpen(through)) {
@@ -453,9 +457,24 @@ class FoxCore private constructor(private val context: Context) {
     /** Turns the proxy off; the core keeps running for the Servers page. */
     fun disconnect() {
         if (token.isEmpty()) return
-        runCatching { call("POST", "/api/power", JSONObject().put("on", false)) }
-        // Without the tunnel it went through, the core shouldn't keep dialing through its old port.
-        runCatching { setThrough(null) }
+        val off = {
+            runCatching { call("POST", "/api/power", JSONObject().put("on", false)) }
+            // Without the tunnel it went through, the core shouldn't keep dialing through its old port.
+            runCatching { setThrough(null) }.onFailure { note("could not clear its old relay: ${it.message}") }
+            Unit
+        }
+        // Android refuses network calls on the app's main thread (a disconnect from the VPN service
+        // comes from there), so the core is told on a thread of its own; the next connect waits for it.
+        if (Looper.myLooper() == Looper.getMainLooper()) stopping = offThread.submit(off) else off()
+    }
+
+    private val offThread = Executors.newSingleThreadExecutor { Thread(it, "fox-off").apply { isDaemon = true } }
+    @Volatile private var stopping: Future<*>? = null
+
+    /** Lets a disconnect still being sent finish first, so it can't turn off the proxy that connect just turned on. */
+    private fun waitForStop() {
+        stopping?.let { runCatching { it.get(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        stopping = null
     }
 
     /** A real request through the core's SOCKS port: SOCKS5, then HTTP to Google's 204 check. */
