@@ -38,7 +38,17 @@ data class BoxInput(
     val cachePath: String? = null,
     /** "warn": not a line for every connection apps open, which only spent battery on writing the log; "debug" for the detailed log. */
     val logLevel: String = "warn",
+    /** Russian sites (.ru, .su, .рф and Russia's lists) go direct; off by default. */
+    val bypassRussia: Boolean = false,
+    /** Chinese sites (.cn and China's lists) go direct; off by default. */
+    val bypassChina: Boolean = false,
 )
+
+/** Other countries whose sites can go direct, each with its own switch, as on Windows. */
+private class DirectCountry(val suffixes: List<String>, val geosite: String, val geoip: String)
+
+private val RUSSIA = DirectCountry(listOf(".ru", ".su", ".xn--p1ai"), "geosite-category-ru", "geoip-ru")
+private val CHINA = DirectCountry(listOf(".cn"), "geosite-cn", "geoip-cn")
 
 /** The config, and each server's outbound tag in it. */
 data class BuiltConfig(val json: String, val tags: Map<String, String>)
@@ -162,6 +172,17 @@ object BoxConfig {
             }
         }
 
+        val countries = listOfNotNull(RUSSIA.takeIf { input.bypassRussia }, CHINA.takeIf { input.bypassChina })
+        val countrySets = mutableListOf<String>()
+        for (c in countries) {
+            val sets = listOf(c.geosite, c.geoip).filter { tag -> input.rulesDir != null && java.io.File(input.rulesDir, "$tag.srs").length() > 0 }
+            dnsRules.put(JSONObject().put("domain_suffix", JSONArray(c.suffixes)).put("server", "local"))
+            routeRules.put(JSONObject().put("domain_suffix", JSONArray(c.suffixes)).put("outbound", "direct"))
+            if (c.geosite in sets) dnsRules.put(JSONObject().put("rule_set", JSONArray().put(c.geosite)).put("server", "local"))
+            if (sets.isNotEmpty()) routeRules.put(JSONObject().put("rule_set", JSONArray(sets)).put("outbound", "direct"))
+            countrySets += sets
+        }
+
         if (input.tcpOnly) routeRules.put(JSONObject().put("inbound", JSONArray().put("tun-in")).put("network", "udp").put("port", 443).put("action", "reject").put("no_drop", true))
 
         // After the Iranian rules, so Iranian sites still get their real addresses from the phone's DNS.
@@ -172,13 +193,9 @@ object BoxConfig {
             .put("final", "proxy")
             .put("default_domain_resolver", "local")
             .put("auto_detect_interface", true)
-        if (iranRules) {
-            route.put(
-                "rule_set",
-                JSONArray()
-                    .put(JSONObject().put("type", "local").put("tag", "geoip-ir").put("format", "binary").put("path", "${input.rulesDir}/geoip-ir.srs"))
-                    .put(JSONObject().put("type", "local").put("tag", "geosite-ir").put("format", "binary").put("path", "${input.rulesDir}/geosite-ir.srs")),
-            )
+        val ruleSetTags = (if (iranRules) listOf("geoip-ir", "geosite-ir") else emptyList()) + countrySets
+        if (ruleSetTags.isNotEmpty()) {
+            route.put("rule_set", JSONArray(ruleSetTags.map { tag -> JSONObject().put("type", "local").put("tag", tag).put("format", "binary").put("path", "${input.rulesDir}/$tag.srs") }))
         }
 
         val inbounds = JSONArray().put(

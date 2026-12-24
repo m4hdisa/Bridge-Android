@@ -133,6 +133,14 @@ jobs:
             curl -fsSL -o "app/src/main/assets/rules/$name" "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/$name"
             cp "app/src/main/assets/rules/$name" app/build/rules/
           done
+          # Russia's and China's lists, for their switches (SagerNet's own).
+          for name in geosite-category-ru geosite-cn; do
+            curl -fsSL -o "app/src/main/assets/rules/$name.srs" "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/$name.srs"
+          done
+          for name in geoip-ru geoip-cn; do
+            curl -fsSL -o "app/src/main/assets/rules/$name.srs" "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/$name.srs"
+          done
+          cp app/src/main/assets/rules/*.srs app/build/rules/
           ls -l app/src/main/assets/rules
       - name: Get Xray, checked against known hashes
         run: bash .github/get-xray.sh

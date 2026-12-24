@@ -138,6 +138,10 @@
     <string name="connection">اتصال</string>
     <string name="bypass_iran">سایت‌های ایرانی از VPN رد نشوند</string>
     <string name="bypass_iran_hint">سایت‌های .ir و آدرس‌های ایرانی مستقیم باز می‌شوند، مثل نسخه‌ی ویندوز.</string>
+    <string name="bypass_russia">سایت‌های روسی از VPN رد نشوند</string>
+    <string name="bypass_russia_hint">سایت‌های .ru و .su و .рф و آدرس‌های روسیه مستقیم باز می‌شوند.</string>
+    <string name="bypass_china">سایت‌های چینی از VPN رد نشوند</string>
+    <string name="bypass_china_hint">سایت‌های .cn و آدرس‌های چین مستقیم باز می‌شوند.</string>
     <string name="language">زبان برنامه</string>
     <string name="language_hint">فارسی از راست به چپ نوشته می‌شود. لاگ‌ها و اسم سرورها همان‌طور که هستند می‌مانند.</string>
     <string name="language_system">زبان گوشی</string>

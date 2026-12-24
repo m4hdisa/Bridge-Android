@@ -123,6 +123,10 @@ class AppModel(context: Context) {
         private set
     var bypassIran by mutableStateOf(store.bypassIran)
         private set
+    var bypassRussia by mutableStateOf(store.bypassRussia)
+        private set
+    var bypassChina by mutableStateOf(store.bypassChina)
+        private set
     var fakeIp by mutableStateOf(store.fakeIp)
         private set
     var detailedLog by mutableStateOf(store.detailedLog)
@@ -1564,6 +1568,18 @@ class AppModel(context: Context) {
     fun changeBypassIran(on: Boolean) {
         store.bypassIran = on
         bypassIran = on
+        noteReconnect()
+    }
+
+    fun changeBypassRussia(on: Boolean) {
+        store.bypassRussia = on
+        bypassRussia = on
+        noteReconnect()
+    }
+
+    fun changeBypassChina(on: Boolean) {
+        store.bypassChina = on
+        bypassChina = on
         noteReconnect()
     }
 

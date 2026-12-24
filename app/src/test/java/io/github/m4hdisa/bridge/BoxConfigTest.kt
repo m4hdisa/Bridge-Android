@@ -59,6 +59,22 @@ class BoxConfigTest {
     }
 
     @Test
+    fun russianAndChineseSitesGoDirectOnlyWhenSwitchedOn() {
+        fun direct(built: BuiltConfig) = JSONObject(built.json).getJSONObject("route").getJSONArray("rules").objects()
+            .filter { it.optString("outbound") == "direct" }.flatMap { r -> listOfNotNull(r.optJSONArray("domain_suffix"), r.optJSONArray("rule_set")).flatMap { a -> (0 until a.length()).map { a.getString(it) } } }
+        val off = direct(Configs.build(listOf(server(0)), "id0"))
+        assertFalse(".ru" in off || ".cn" in off)
+        val built = Configs.build(listOf(server(0)), "id0", russia = true, china = true)
+        Configs.write("russia-china", built)
+        val on = direct(built)
+        assertTrue(".ru" in on && ".xn--p1ai" in on && ".cn" in on)
+        // Each list the build has is in the config, and every list the rules name is declared.
+        val declared = JSONObject(built.json).getJSONObject("route").getJSONArray("rule_set").objects().map { it.getString("tag") }.toSet()
+        assertTrue(on.filter { it.startsWith("geo") }.all { it in declared })
+        if (java.io.File("build/rules/geosite-cn.srs").exists()) assertTrue("geosite-cn" in on)
+    }
+
+    @Test
     fun xrayServersAreASocksHopWithAPassword() {
         val xray = "x" to ShareLink.parse("vless://$uuid@x.example.com:443?type=xhttp&security=tls#X")
         val dropped = "y" to ShareLink.parse("vless://$uuid@y.example.com:443?type=xhttp&security=tls#Y")

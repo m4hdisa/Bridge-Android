@@ -139,6 +139,10 @@
     <string name="connection">Connection</string>
     <string name="bypass_iran">Iranian sites skip the VPN</string>
     <string name="bypass_iran_hint">.ir sites and Iranian addresses open directly, as on Windows.</string>
+    <string name="bypass_russia">Russian sites skip the VPN</string>
+    <string name="bypass_russia_hint">.ru, .su and .рф sites and Russian addresses open directly.</string>
+    <string name="bypass_china">Chinese sites skip the VPN</string>
+    <string name="bypass_china_hint">.cn sites and Chinese addresses open directly.</string>
     <string name="language">App language</string>
     <string name="language_hint">Persian reads right to left. Logs and server names stay as they are.</string>
     <string name="language_system">Phone\'s language</string>

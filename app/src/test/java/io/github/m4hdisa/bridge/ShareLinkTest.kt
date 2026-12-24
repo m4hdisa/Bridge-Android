@@ -253,7 +253,7 @@ object Configs {
         File(dir, "$name.json").writeText(build(listOf("x" to link), "x", bypassIran = false).json)
     }
 
-    fun build(servers: List<Pair<String, ParsedLink>>, selected: String, bypassIran: Boolean = true): BuiltConfig = BoxConfig.build(
+    fun build(servers: List<Pair<String, ParsedLink>>, selected: String, bypassIran: Boolean = true, russia: Boolean = false, china: Boolean = false): BuiltConfig = BoxConfig.build(
         BoxInput(
             servers,
             selected,
@@ -263,6 +263,8 @@ object Configs {
             File("build/box.log").absolutePath.replace('\\', '/'),
             LocalAccess(9090, "", "secret"),
             LocalAccess(2080, "user", "pass"),
+            bypassRussia = russia,
+            bypassChina = china,
         ),
     )
 

@@ -138,6 +138,10 @@
     <string name="connection">Подключение</string>
     <string name="bypass_iran">Иранские сайты мимо VPN</string>
     <string name="bypass_iran_hint">Сайты .ir и иранские адреса открываются напрямую, как в версии для Windows.</string>
+    <string name="bypass_russia">Российские сайты мимо VPN</string>
+    <string name="bypass_russia_hint">Сайты .ru, .su и .рф и российские адреса открываются напрямую.</string>
+    <string name="bypass_china">Китайские сайты мимо VPN</string>
+    <string name="bypass_china_hint">Сайты .cn и китайские адреса открываются напрямую.</string>
     <string name="language">Язык приложения</string>
     <string name="language_hint">Персидский пишется справа налево. Логи и названия серверов остаются как есть.</string>
     <string name="language_system">Язык телефона</string>

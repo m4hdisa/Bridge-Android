@@ -138,6 +138,10 @@
     <string name="connection">连接</string>
     <string name="bypass_iran">伊朗网站不走 VPN</string>
     <string name="bypass_iran_hint">.ir 网站和伊朗地址直接访问，与 Windows 版相同。</string>
+    <string name="bypass_russia">俄罗斯网站不走 VPN</string>
+    <string name="bypass_russia_hint">.ru、.su 和 .рф 网站及俄罗斯地址直接访问。</string>
+    <string name="bypass_china">中国网站不走 VPN</string>
+    <string name="bypass_china_hint">.cn 网站及中国地址直接访问。</string>
     <string name="language">应用语言</string>
     <string name="language_hint">波斯语从右向左显示。日志和服务器名称保持原样。</string>
     <string name="language_system">跟随系统</string>

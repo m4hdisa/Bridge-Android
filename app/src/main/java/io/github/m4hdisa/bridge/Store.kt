@@ -110,6 +110,14 @@ class Store(context: Context) {
         get() = prefs.getBoolean("bypassIran", true)
         set(value) = prefs.edit().putBoolean("bypassIran", value).apply()
 
+    var bypassRussia: Boolean
+        get() = prefs.getBoolean("bypassRussia", false)
+        set(value) = prefs.edit().putBoolean("bypassRussia", value).apply()
+
+    var bypassChina: Boolean
+        get() = prefs.getBoolean("bypassChina", false)
+        set(value) = prefs.edit().putBoolean("bypassChina", value).apply()
+
     /**
      * Instant made-up DNS answers (see BoxConfig); off: real answers over DNS-over-HTTPS. Off by
      * default: Android and apps such as Instagram keep made-up answers after a reconnect, and
