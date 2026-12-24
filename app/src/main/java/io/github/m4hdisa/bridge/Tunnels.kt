@@ -403,9 +403,11 @@ class Tunnels(private val context: Context, private val log: File, private val a
         var autoConnected: Pair<String, WayKind>? = null
 
         /** Auto's way connected and then stopped carrying traffic: next time the other ways that work on this network go first. */
-        fun autoDied(store: Store): WayKind? {
+        fun autoDied(context: Context, store: Store): WayKind? {
             val (network, kind) = autoConnected ?: return null
             autoConnected = null
+            // Not when the phone moved to another network meanwhile: the tunnel died with the move, not because of the old network.
+            if (NetworkCode.of(context) != network) return null
             store.noteAuto(network, kind, false)
             return kind
         }

@@ -434,7 +434,7 @@ class BridgeVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 val tries = recovery.tries
                 warpNote("${way.hops.last().kind.label} stopped carrying traffic, so Bridge connects it again${if (tries > 1) " (try $tries)" else ""}")
                 Tunnels.died(way.hops)
-                Tunnels.autoDied(Store(this))?.let { warpNote("Auto: ${it.label} stopped carrying traffic on this network, so it goes after the others that work here next time") }
+                Tunnels.autoDied(this, Store(this))?.let { warpNote("Auto: ${it.label} stopped carrying traffic on this network, so it goes after the others that work here next time") }
                 connectAgain(clash)
                 return@Thread
             }
